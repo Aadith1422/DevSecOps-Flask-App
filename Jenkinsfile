@@ -28,7 +28,40 @@ pipeline {
             }
         }
 
-        // STAGE 2: PYTHON ENVIRONMENT
+        // STAGE 2: GITLEAKS SECRET SCANNING
+        stage('GitLeaks Secret Scanning') {
+            steps {
+                sh '''
+                    set -e
+
+                    echo "Starting GitLeaks secret scanning..."
+
+                    mkdir -p security-reports
+                    rm -f security-reports/gitleaks-report.json
+
+                    /usr/bin/gitleaks detect \
+                        --source . \
+                        --report-format json \
+                        --report-path security-reports/gitleaks-report.json \
+                        --redact \
+                        --no-banner
+
+                    echo "GitLeaks security gate passed: no secrets detected"
+                '''
+            }
+
+            post {
+                always {
+                    archiveArtifacts(
+                        artifacts: 'security-reports/gitleaks-report.json',
+                        allowEmptyArchive: true,
+                        fingerprint: true
+                    )
+                }
+            }
+        }
+
+        // STAGE 3: PYTHON ENVIRONMENT
         stage('Setup Python Environment') {
             steps {
                 sh '''
@@ -48,7 +81,7 @@ pipeline {
             }
         }
 
-        // STAGE 3: UNIT TESTING AND COVERAGE
+        // STAGE 4: UNIT TESTING AND COVERAGE
         stage('Unit Tests and Coverage') {
             steps {
                 withEnv([
@@ -70,7 +103,7 @@ pipeline {
             }
         }
 
-        // STAGE 4: SONARQUBE CLOUD SAST
+        // STAGE 5: SONARQUBE CLOUD SAST
         stage('SonarQube Cloud SAST') {
             steps {
                 script {
@@ -85,7 +118,7 @@ pipeline {
             }
         }
 
-        // STAGE 5: TRIVY SCA REPORT
+        // STAGE 6: TRIVY SCA REPORT
         stage('Trivy SCA - Vulnerability Report') {
             steps {
                 sh '''
@@ -108,7 +141,7 @@ pipeline {
             }
         }
 
-        // STAGE 6: TRIVY SCA SECURITY GATE
+        // STAGE 7: TRIVY SCA SECURITY GATE
         stage('Trivy SCA - Security Gate') {
             steps {
                 sh '''
@@ -129,7 +162,7 @@ pipeline {
             }
         }
 
-        // STAGE 7: SOFTWARE BILL OF MATERIALS
+        // STAGE 8: SOFTWARE BILL OF MATERIALS
         stage('Syft SBOM Generation') {
             steps {
                 sh '''
@@ -151,7 +184,7 @@ pipeline {
             }
         }
 
-        // STAGE 8: DOCKER IMAGE BUILD
+        // STAGE 9: DOCKER IMAGE BUILD
         stage('Docker Image Build') {
             steps {
                 sh '''
@@ -167,7 +200,7 @@ pipeline {
             }
         }
 
-        // STAGE 9: TRIVY DOCKER IMAGE REPORT
+        // STAGE 10: TRIVY DOCKER IMAGE REPORT
         stage('Trivy Docker Image Scan') {
             steps {
                 sh '''
@@ -186,7 +219,7 @@ pipeline {
             }
         }
 
-        // STAGE 10: DOCKER IMAGE SECURITY GATE
+        // STAGE 11: DOCKER IMAGE SECURITY GATE
         stage('Trivy Docker Image Security Gate') {
             steps {
                 sh '''
@@ -203,7 +236,7 @@ pipeline {
             }
         }
 
-        // STAGE 11: DEPLOY FLASK TO STAGING
+        // STAGE 12: DEPLOY FLASK TO STAGING
         stage('Deploy Flask to Staging') {
             steps {
                 sh '''
@@ -249,7 +282,7 @@ pipeline {
             }
         }
 
-        // STAGE 12: POST-DEPLOYMENT DAST
+        // STAGE 13: POST-DEPLOYMENT DAST
         stage('OWASP ZAP Post-Deployment DAST') {
             steps {
                 sh '''
@@ -288,6 +321,7 @@ pipeline {
                   DEVSECOPS PIPELINE SUCCESSFUL
                 ==========================================
                 GitHub Checkout       : SUCCESS
+                GitLeaks Secret Scan  : PASSED
                 Python Environment    : SUCCESS
                 Unit Tests            : SUCCESS
                 SonarQube Cloud SAST   : COMPLETED
