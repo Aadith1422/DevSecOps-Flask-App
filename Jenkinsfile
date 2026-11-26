@@ -537,6 +537,49 @@ for section in ("resource_drift", "resource_changes"):
                 else:
                     changed.append("UNKNOWN_ATTRIBUTE")
 
+        def value_shape(values, key):
+            if key not in values:
+                return "MISSING"
+
+            value = values[key]
+
+            if value is None:
+                return "NULL"
+
+            if isinstance(value, list) and not value:
+                return "EMPTY_LIST"
+
+            if isinstance(value, dict) and not value:
+                return "EMPTY_MAP"
+
+            return "NON_EMPTY_OR_OTHER"
+
+        if section == "resource_drift":
+
+            normalization_only = bool(changed)
+
+            for key in changed:
+
+                old_shape = value_shape(before, key)
+                new_shape = value_shape(after, key)
+
+                equivalent = (
+                    {old_shape, new_shape} == {"NULL", "EMPTY_LIST"}
+                    or
+                    {old_shape, new_shape} == {"NULL", "EMPTY_MAP"}
+                )
+
+                normalization_only = normalization_only and equivalent
+
+                print(
+                    "Attribute:", key,
+                    "| Before:", old_shape,
+                    "| After:", new_shape,
+                    "| Empty normalization:", equivalent
+                )
+
+            print("Empty normalization only:", normalization_only)
+
         print("Before and after identical:", before == after)
         print("Identity metadata identical:",
               change.get("before_identity") == change.get("after_identity"))
