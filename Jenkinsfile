@@ -470,6 +470,68 @@ print(tag)
 
                             chmod 600 "$CANDIDATE_PLAN" "$CANDIDATE_JSON"
 
+                            echo "Terraform plan diagnostic summary"
+
+                            python3 -c '
+import json
+import sys
+
+plan = json.load(sys.stdin)
+
+allowed_addresses = {
+    "docker_container.flask_app",
+    "docker_network.flask_network",
+    "docker_volume.flask_data",
+    "data.docker_image.flask_image"
+}
+
+allowed_actions = {
+    "no-op", "create", "delete", "update", "read"
+}
+
+allowed_fields = {
+    "id", "name", "image", "repo_digest",
+    "repo_digests", "sha256_digest",
+    "network_data", "ports", "volumes",
+    "env", "user", "privileged",
+    "security_opts", "capabilities",
+    "memory", "memory_swap", "cpu_shares",
+    "healthcheck", "remove_volumes"
+}
+
+for section in ("resource_drift", "resource_changes"):
+    entries = plan.get(section, [])
+
+    print(section, "count:", len(entries))
+
+    for item in entries:
+        address = item.get("address")
+
+        if address not in allowed_addresses:
+            address = "UNKNOWN_RESOURCE"
+
+        change = item.get("change", {})
+        actions = change.get("actions", [])
+
+        safe_actions = [
+            action if action in allowed_actions
+            else "UNKNOWN_ACTION"
+            for action in actions
+        ]
+
+        before = change.get("before") or {}
+        after = change.get("after") or {}
+
+        changed = [
+            key for key in sorted(allowed_fields)
+            if before.get(key) != after.get(key)
+        ]
+
+        print("Resource:", address)
+        print("Actions:", safe_actions)
+        print("Changed attribute names:", changed)
+' < "$CANDIDATE_JSON"
+
                             echo "Validating saved Terraform plan..."
 
                             python3 ../scripts/terraform_plan_gate.py "$CANDIDATE_ID" < "$CANDIDATE_JSON"
