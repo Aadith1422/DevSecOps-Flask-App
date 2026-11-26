@@ -772,12 +772,33 @@ for section in ("resource_drift", "resource_changes"):
                         error('Approved Terraform plan fingerprint changed')
                     }
 
+                    env.APPROVED_PLAN_SHA256 = verifiedHash
+
                     echo "Approved plan integrity: VERIFIED"
                     echo "Candidate image identity: VERIFIED"
                     echo "Terraform state integrity: VERIFIED"
                     echo "Manual deployment approval: PASSED"
                     echo "DRY RUN COMPLETE - No Terraform apply performed"
                 }
+            }
+        }
+
+
+        // STAGE 20: PRE-DEPLOYMENT BACKUP
+        stage('Pre-Deployment Backup') {
+            steps {
+                sh '''
+                    set -eu
+
+                    echo "Starting automated pre-deployment backup..."
+
+                    test -n "$APPROVED_PLAN_SHA256"
+
+                    bash scripts/pre_deployment_backup.sh
+
+                    echo "Pre-deployment backup completed"
+                    echo "DRY RUN: Terraform apply remains disabled"
+                '''
             }
         }
 
@@ -831,6 +852,7 @@ for section in ("resource_drift", "resource_changes"):
                 OWASP ZAP DAST        : COMPLETED
                 DAST Security Gate    : PASSED
                 Deployment Approval  : PASSED (DRY RUN)
+                Pre-Deployment Backup: PASSED
                 ZAP Reports           : GENERATED
                 ==========================================
             '''
