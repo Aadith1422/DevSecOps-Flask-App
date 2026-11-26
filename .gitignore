@@ -21,3 +21,9 @@ security-reports/
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# Generated coverage data
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/

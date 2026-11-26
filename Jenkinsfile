@@ -137,30 +137,69 @@ pipeline {
                     "${VENV_DIR}/bin/python" -m pip install \
                         -r requirements.txt
 
-                    "${VENV_DIR}/bin/python" -m pip install pytest-cov
+                    "${VENV_DIR}/bin/python" -m pip install pytest-cov==7.1.0 coverage==7.17.3
 
                     echo "Python environment ready"
                 '''
             }
         }
 
-        // STAGE 7: UNIT TESTING AND COVERAGE
+        // STAGE 7: APPLICATION, SECURITY GATE AND CHECKOV POLICY TESTS
         stage('Unit Tests and Coverage') {
             steps {
                 withEnv([
                     'SECRET_KEY=jenkins-ci-test-only-secret-key-not-for-production'
                 ]) {
                     sh '''
-                        set -e
+                        set -eu
+                        umask 077
+                        test -f .coveragerc
+                        test -f policy_tests/test_checkov_policies.py
+                        test -x /opt/checkov/venv/bin/python
 
-                        "${VENV_DIR}/bin/python" -m pytest tests/ -v \
-                            --cov=app \
-                            --cov=forms \
-                            --cov=models \
-                            --cov-report=term-missing \
-                            --cov-report=xml:coverage.xml
+                        # Do not reuse coverage data from earlier builds.
+                        rm -f .coverage .coverage.* coverage.xml
+                        unset COVERAGE_FILE
 
-                        echo "Unit tests and coverage completed"
+                        echo "Running Flask and Terraform security gate tests..."
+                        "${VENV_DIR}/bin/python" -m pytest tests/ -v \\
+                            --cov=app \\
+                            --cov=forms \\
+                            --cov=models \\
+                            --cov="$PWD/scripts" \\
+                            --cov="$PWD/security-policies/checkov" \\
+                            --cov-config="$PWD/.coveragerc" \\
+                            --cov-report=term-missing
+
+                        test -s .coverage
+
+                        # Use Checkov's installed environment for its policy classes.
+                        # Install coverage into an isolated temporary directory, not /opt/checkov.
+                        POLICY_TOOLS=$(mktemp -d)
+                        trap 'rm -rf -- "$POLICY_TOOLS"' EXIT
+                        "${VENV_DIR}/bin/python" -m pip install \\
+                            --no-deps --target "$POLICY_TOOLS" coverage==7.17.3
+                        printf '[run]\\n' > "$POLICY_TOOLS/policy.coveragerc"
+
+                        echo "Running custom Checkov policy tests..."
+                        COVERAGE_FILE="$PWD/.coverage.policies" \\
+                        PYTHONPATH="$POLICY_TOOLS" \\
+                        /opt/checkov/venv/bin/python -m coverage run \\
+                            --rcfile="$POLICY_TOOLS/policy.coveragerc" \\
+                            --source=security-policies/checkov \\
+                            -m unittest discover -s policy_tests -v
+
+                        test -s .coverage.policies
+                        echo "Combining application and custom policy coverage..."
+                        "${VENV_DIR}/bin/python" -m coverage combine --append .coverage.policies
+                        "${VENV_DIR}/bin/python" -m coverage report -m
+                        "${VENV_DIR}/bin/python" -m coverage xml -o coverage.xml
+                        test -s coverage.xml
+
+                        # Ensure the XML contains the actual security modules and covered lines.
+                        "${VENV_DIR}/bin/python" -c 'import xml.etree.ElementTree as ET; root = ET.parse("coverage.xml").getroot(); files = {c.attrib["filename"]: c for c in root.findall(".//class")}; expected = ("scripts/terraform_security_gate.py", "security-policies/checkov/docker_security.py", "security-policies/checkov/no_privileged.py"); print("Coverage XML files:", *sorted(files), sep=chr(10)); missing = [p for p in expected if p not in files or not any(int(l.attrib.get("hits", "0")) > 0 for l in files[p].findall(".//line"))]; raise SystemExit("Missing or uncovered security modules: " + ", ".join(missing) if missing else 0)'
+
+                        echo "Application, security gate and custom policy tests completed"
                     '''
                 }
             }
@@ -462,7 +501,7 @@ pipeline {
                 Terraform Format      : PASSED
                 Terraform Policy Gate : PASSED
                 Python Environment    : SUCCESS
-                Unit Tests            : SUCCESS
+                Application/Policy Tests: SUCCESS
                 SonarQube Cloud SAST   : COMPLETED
                 Trivy SCA             : PASSED
                 Syft SBOM             : GENERATED
