@@ -84,7 +84,47 @@ pipeline {
             }
         }
 
-        // STAGE 4: PYTHON ENVIRONMENT
+        // STAGE 4: TERRAFORM FORMAT CHECK
+        stage('Terraform Format Check') {
+            steps {
+                sh '''
+                    set -e
+                    terraform -chdir=terraform fmt -check
+                    echo "Terraform formatting passed"
+                '''
+            }
+        }
+
+        // STAGE 5: CUSTOM TERRAFORM POLICY SCAN AND COVERAGE GATE
+        stage('Checkov Terraform Security Gate') {
+            steps {
+                sh '''
+                    set -e
+                    umask 077
+                    mkdir -p security-reports
+                    rm -f security-reports/checkov-terraform-report.json
+                    /usr/local/bin/checkov \
+                        -d terraform \
+                        --framework terraform \
+                        --external-checks-dir "$PWD/security-policies/checkov" \
+                        --check CKV_CUSTOM_DOCKER_1,CKV_CUSTOM_DOCKER_2,CKV_CUSTOM_DOCKER_3,CKV_CUSTOM_DOCKER_4,CKV_CUSTOM_DOCKER_5,CKV_CUSTOM_DOCKER_6,CKV_CUSTOM_DOCKER_7 \
+                        --output json \
+                        > security-reports/checkov-terraform-report.json
+                    python3 scripts/terraform_security_gate.py
+                '''
+            }
+            post {
+                always {
+                    archiveArtifacts(
+                        artifacts: 'security-reports/checkov-terraform-report.json',
+                        allowEmptyArchive: true,
+                        fingerprint: true
+                    )
+                }
+            }
+        }
+
+        // STAGE 6: PYTHON ENVIRONMENT
         stage('Setup Python Environment') {
             steps {
                 sh '''
@@ -104,7 +144,7 @@ pipeline {
             }
         }
 
-        // STAGE 5: UNIT TESTING AND COVERAGE
+        // STAGE 7: UNIT TESTING AND COVERAGE
         stage('Unit Tests and Coverage') {
             steps {
                 withEnv([
@@ -126,7 +166,7 @@ pipeline {
             }
         }
 
-        // STAGE 6: SONARQUBE CLOUD SAST
+        // STAGE 8: SONARQUBE CLOUD SAST
         stage('SonarQube Cloud SAST') {
             steps {
                 script {
@@ -141,7 +181,7 @@ pipeline {
             }
         }
 
-        // STAGE 7: TRIVY SCA REPORT
+        // STAGE 9: TRIVY SCA REPORT
         stage('Trivy SCA - Vulnerability Report') {
             steps {
                 sh '''
@@ -164,7 +204,7 @@ pipeline {
             }
         }
 
-        // STAGE 8: TRIVY SCA SECURITY GATE
+        // STAGE 10: TRIVY SCA SECURITY GATE
         stage('Trivy SCA - Security Gate') {
             steps {
                 sh '''
@@ -185,7 +225,7 @@ pipeline {
             }
         }
 
-        // STAGE 9: SOFTWARE BILL OF MATERIALS
+        // STAGE 11: SOFTWARE BILL OF MATERIALS
         stage('Syft SBOM Generation') {
             steps {
                 sh '''
@@ -207,7 +247,7 @@ pipeline {
             }
         }
 
-        // STAGE 10: DOCKER IMAGE BUILD
+        // STAGE 12: DOCKER IMAGE BUILD
         stage('Docker Image Build') {
             steps {
                 sh '''
@@ -223,7 +263,7 @@ pipeline {
             }
         }
 
-        // STAGE 11: TRIVY DOCKER IMAGE REPORT
+        // STAGE 13: TRIVY DOCKER IMAGE REPORT
         stage('Trivy Docker Image Scan') {
             steps {
                 sh '''
@@ -242,7 +282,7 @@ pipeline {
             }
         }
 
-        // STAGE 12: DOCKER IMAGE SECURITY GATE
+        // STAGE 14: DOCKER IMAGE SECURITY GATE
         stage('Trivy Docker Image Security Gate') {
             steps {
                 sh '''
@@ -259,7 +299,75 @@ pipeline {
             }
         }
 
-        // STAGE 13: DEPLOY FLASK TO STAGING
+        // STAGE 15: TERRAFORM BACKEND VALIDATION AND PLAN ONLY
+        stage('Terraform Init and Plan') {
+            steps {
+                withCredentials([
+                    string(
+                        credentialsId: 'devsecops-terraform-secret-key',
+                        variable: 'TF_VAR_secret_key'
+                    )
+                ]) {
+                    dir('terraform') {
+                        sh '''
+                            set +x
+                            set -eu
+                            umask 077
+
+                            STATE=/var/lib/jenkins/terraform-state/devsecops-flask/terraform.tfstate
+                            test -s "$STATE" && test -r "$STATE" && test -w "$STATE" || {
+                                echo "Expected Jenkins Terraform state is unavailable"
+                                exit 1
+                            }
+
+                            # Keep provider cache, backend metadata and plan output outside the workspace.
+                            TF_DATA_DIR=$(mktemp -d)
+                            export TF_DATA_DIR
+                            trap 'rm -rf -- "$TF_DATA_DIR"' EXIT
+
+                            terraform init -input=false -reconfigure -lockfile=readonly -no-color
+                            terraform validate -no-color
+                            STATE_ENTRIES=$(terraform state list)
+                            for resource in data.docker_image.flask_image docker_container.flask_app docker_network.flask_network docker_volume.flask_data; do
+                                printf '%s\\n' "$STATE_ENTRIES" | grep -Fxq "$resource" || {
+                                    echo "Missing expected state entry: $resource"
+                                    exit 1
+                                }
+                            done
+                            echo "Existing Terraform state verified"
+
+                            # Initial handover: require the deployed build 30 to have no drift.
+                            BASELINE_LOG="$TF_DATA_DIR/baseline.log"
+                            rc=0
+                            TF_VAR_image_name="${IMAGE_NAME}:30" terraform plan \
+                                -input=false -no-color -detailed-exitcode -lock-timeout=30s \
+                                > "$BASELINE_LOG" 2>&1 || rc=$?
+                            grep -E '^(Plan:|No changes[.]|  # )' "$BASELINE_LOG" || true
+                            echo "Baseline Terraform plan exit code: $rc"
+                            if [ "$rc" -ne 0 ]; then
+                                echo "Baseline plan must return 0; investigate drift or planning errors"
+                                exit 1
+                            fi
+
+                            # Plan the newly built and image-scanned candidate; do not apply it.
+                            CANDIDATE_LOG="$TF_DATA_DIR/candidate.log"
+                            rc=0
+                            TF_VAR_image_name="${IMAGE_NAME}:${BUILD_NUMBER}" terraform plan \
+                                -input=false -no-color -detailed-exitcode -lock-timeout=30s \
+                                > "$CANDIDATE_LOG" 2>&1 || rc=$?
+                            grep -E '^(Plan:|No changes[.]|  # )' "$CANDIDATE_LOG" || true
+                            echo "Candidate Terraform plan exit code: $rc"
+                            case "$rc" in
+                                0|2) echo "Terraform planning completed; no Terraform apply performed" ;;
+                                *) echo "Candidate Terraform plan failed"; exit 1 ;;
+                            esac
+                        '''
+                    }
+                }
+            }
+        }
+
+        // STAGE 16: DEPLOY FLASK TO STAGING
         stage('Deploy Flask to Staging') {
             steps {
                 sh '''
@@ -270,12 +378,17 @@ pipeline {
                     docker rm -f devsecops-flask-staging \
                         2>/dev/null || true
 
+                    # Avoid exposing the generated staging secret in shell traces or command arguments.
+                    set +x
+                    SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+                    export SECRET_KEY
                     docker run -d \
                         --name devsecops-flask-staging \
                         --restart unless-stopped \
                         -p 127.0.0.1:5050:5000 \
-                        -e SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(32))')" \
+                        -e SECRET_KEY \
                         "${IMAGE_NAME}:${BUILD_NUMBER}"
+                    unset SECRET_KEY
 
                     echo "Waiting for staging health check..."
 
@@ -305,7 +418,7 @@ pipeline {
             }
         }
 
-        // STAGE 14: POST-DEPLOYMENT DAST
+        // STAGE 17: POST-DEPLOYMENT DAST
         stage('OWASP ZAP Post-Deployment DAST') {
             steps {
                 sh '''
@@ -346,6 +459,8 @@ pipeline {
                 GitHub Checkout       : SUCCESS
                 GitLeaks Secret Scan  : PASSED
                 Checkov IaC Scan      : PASSED
+                Terraform Format      : PASSED
+                Terraform Policy Gate : PASSED
                 Python Environment    : SUCCESS
                 Unit Tests            : SUCCESS
                 SonarQube Cloud SAST   : COMPLETED
@@ -354,6 +469,7 @@ pipeline {
                 Docker Image Build    : SUCCESS
                 Trivy Image Scan      : PASSED
                 Trivy Image Gate      : PASSED
+                Terraform Plan        : COMPLETED (NO APPLY)
                 Staging Deployment    : SUCCESS
                 OWASP ZAP DAST        : COMPLETED
                 ZAP Reports           : GENERATED
