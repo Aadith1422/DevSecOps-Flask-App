@@ -209,54 +209,53 @@ SCRIPT = (
 )
 
 
-def run_gate(*args):
+def run_gate(*args, payload=""):
 
     return subprocess.run(
         [sys.executable, str(SCRIPT), *args],
+        input=payload,
         capture_output=True,
         text=True,
     )
 
 
-def test_cli_success(tmp_path):
+def test_cli_success():
 
-    path = tmp_path / "plan.json"
-    path.write_text(json.dumps(valid_plan()))
-
-    result = run_gate(str(path), CANDIDATE)
+    result = run_gate(
+        CANDIDATE,
+        payload=json.dumps(valid_plan())
+    )
 
     assert result.returncode == 0
     assert "PASSED" in result.stdout
 
 
-def test_cli_missing_file(tmp_path):
+def test_cli_missing_input():
+
+    result = run_gate(CANDIDATE)
+
+    assert result.returncode == 1
+
+
+def test_cli_invalid_json():
 
     result = run_gate(
-        str(tmp_path / "missing.json"), CANDIDATE
+        CANDIDATE,
+        payload="invalid JSON"
     )
 
     assert result.returncode == 1
 
 
-def test_cli_invalid_json(tmp_path):
-
-    path = tmp_path / "invalid.json"
-    path.write_text("invalid JSON")
-
-    result = run_gate(str(path), CANDIDATE)
-
-    assert result.returncode == 1
-
-
-def test_cli_rejected_plan(tmp_path):
+def test_cli_rejected_plan():
 
     plan = valid_plan()
     plan["complete"] = False
 
-    path = tmp_path / "unsafe.json"
-    path.write_text(json.dumps(plan))
-
-    result = run_gate(str(path), CANDIDATE)
+    result = run_gate(
+        CANDIDATE,
+        payload=json.dumps(plan)
+    )
 
     assert result.returncode == 1
     assert "rejected" in result.stdout
@@ -265,3 +264,29 @@ def test_cli_rejected_plan(tmp_path):
 def test_cli_missing_arguments():
 
     assert run_gate().returncode == 1
+
+
+def test_cli_rejects_legacy_path_argument():
+
+    result = run_gate(
+        "unexpected-file.json",
+        CANDIDATE,
+        payload=json.dumps(valid_plan())
+    )
+
+    assert result.returncode == 1
+    assert "Usage:" in result.stdout
+
+
+def test_cli_unreadable_input(monkeypatch):
+
+    from scripts.terraform_plan_gate import main
+
+    class UnreadableInput:
+
+        def read(self, *args):
+            raise OSError("Input unavailable")
+
+    monkeypatch.setattr(sys, "stdin", UnreadableInput())
+
+    assert main([CANDIDATE]) == 1

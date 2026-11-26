@@ -472,7 +472,7 @@ print(tag)
 
                             echo "Validating saved Terraform plan..."
 
-                            python3 ../scripts/terraform_plan_gate.py "$CANDIDATE_JSON" "$CANDIDATE_ID"
+                            python3 ../scripts/terraform_plan_gate.py "$CANDIDATE_ID" < "$CANDIDATE_JSON"
 
                             echo "Saved Terraform plan validated successfully"
                             echo "No Terraform apply performed"

@@ -2,7 +2,6 @@
 import json
 import re
 import sys
-from pathlib import Path
 
 
 APP = "docker_container.flask_app"
@@ -165,26 +164,22 @@ def validate_plan(plan, expected_image):
 
 def main(argv):
 
-    if len(argv) != 2:
-        print("Usage: terraform_plan_gate.py PLAN_JSON IMAGE_ID")
+    if len(argv) != 1:
+        print("Usage: terraform_plan_gate.py IMAGE_ID < PLAN_JSON")
         return 1
 
     try:
+        plan = json.load(sys.stdin)
 
-        plan = json.loads(
-            Path(argv[0]).read_text(encoding="utf-8")
-        )
+    except (OSError, ValueError):
+        print("Terraform plan rejected: unreadable or invalid JSON")
+        return 1
 
-        decision = validate_plan(plan, argv[1])
+    try:
+        decision = validate_plan(plan, argv[0])
 
-    except (OSError, ValueError) as error:
-
-        # Do not expose raw plan contents or secret values.
-        if type(error) is ValueError:
-            print(f"Terraform plan rejected: {error}")
-        else:
-            print("Terraform plan rejected: unreadable or invalid JSON")
-
+    except ValueError as error:
+        print(f"Terraform plan rejected: {error}")
         return 1
 
     print("==========================================")
