@@ -1,4 +1,3 @@
-
 pipeline {
     agent any
 
@@ -61,7 +60,31 @@ pipeline {
             }
         }
 
-        // STAGE 3: PYTHON ENVIRONMENT
+        // STAGE 3: CHECKOV IAC SECURITY SCANNING
+        stage('Checkov IaC Security Scanning') {
+            steps {
+                sh '''
+                    set -e
+                    mkdir -p security-reports
+                    rm -f security-reports/checkov-report.json
+                    echo "Starting Checkov IaC security scanning..."
+                    /usr/local/bin/checkov -f Dockerfile --framework dockerfile --output json > security-reports/checkov-report.json
+                    python3 -m json.tool security-reports/checkov-report.json > /dev/null
+                    echo "Checkov IaC security gate passed"
+                '''
+            }
+            post {
+                always {
+                    archiveArtifacts(
+                        artifacts: 'security-reports/checkov-report.json',
+                        allowEmptyArchive: true,
+                        fingerprint: true
+                    )
+                }
+            }
+        }
+
+        // STAGE 4: PYTHON ENVIRONMENT
         stage('Setup Python Environment') {
             steps {
                 sh '''
@@ -81,7 +104,7 @@ pipeline {
             }
         }
 
-        // STAGE 4: UNIT TESTING AND COVERAGE
+        // STAGE 5: UNIT TESTING AND COVERAGE
         stage('Unit Tests and Coverage') {
             steps {
                 withEnv([
@@ -103,7 +126,7 @@ pipeline {
             }
         }
 
-        // STAGE 5: SONARQUBE CLOUD SAST
+        // STAGE 6: SONARQUBE CLOUD SAST
         stage('SonarQube Cloud SAST') {
             steps {
                 script {
@@ -118,7 +141,7 @@ pipeline {
             }
         }
 
-        // STAGE 6: TRIVY SCA REPORT
+        // STAGE 7: TRIVY SCA REPORT
         stage('Trivy SCA - Vulnerability Report') {
             steps {
                 sh '''
@@ -141,7 +164,7 @@ pipeline {
             }
         }
 
-        // STAGE 7: TRIVY SCA SECURITY GATE
+        // STAGE 8: TRIVY SCA SECURITY GATE
         stage('Trivy SCA - Security Gate') {
             steps {
                 sh '''
@@ -162,7 +185,7 @@ pipeline {
             }
         }
 
-        // STAGE 8: SOFTWARE BILL OF MATERIALS
+        // STAGE 9: SOFTWARE BILL OF MATERIALS
         stage('Syft SBOM Generation') {
             steps {
                 sh '''
@@ -184,7 +207,7 @@ pipeline {
             }
         }
 
-        // STAGE 9: DOCKER IMAGE BUILD
+        // STAGE 10: DOCKER IMAGE BUILD
         stage('Docker Image Build') {
             steps {
                 sh '''
@@ -200,7 +223,7 @@ pipeline {
             }
         }
 
-        // STAGE 10: TRIVY DOCKER IMAGE REPORT
+        // STAGE 11: TRIVY DOCKER IMAGE REPORT
         stage('Trivy Docker Image Scan') {
             steps {
                 sh '''
@@ -219,7 +242,7 @@ pipeline {
             }
         }
 
-        // STAGE 11: DOCKER IMAGE SECURITY GATE
+        // STAGE 12: DOCKER IMAGE SECURITY GATE
         stage('Trivy Docker Image Security Gate') {
             steps {
                 sh '''
@@ -236,7 +259,7 @@ pipeline {
             }
         }
 
-        // STAGE 12: DEPLOY FLASK TO STAGING
+        // STAGE 13: DEPLOY FLASK TO STAGING
         stage('Deploy Flask to Staging') {
             steps {
                 sh '''
@@ -282,7 +305,7 @@ pipeline {
             }
         }
 
-        // STAGE 13: POST-DEPLOYMENT DAST
+        // STAGE 14: POST-DEPLOYMENT DAST
         stage('OWASP ZAP Post-Deployment DAST') {
             steps {
                 sh '''
@@ -322,6 +345,7 @@ pipeline {
                 ==========================================
                 GitHub Checkout       : SUCCESS
                 GitLeaks Secret Scan  : PASSED
+                Checkov IaC Scan      : PASSED
                 Python Environment    : SUCCESS
                 Unit Tests            : SUCCESS
                 SonarQube Cloud SAST   : COMPLETED
