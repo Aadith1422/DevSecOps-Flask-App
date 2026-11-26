@@ -678,6 +678,24 @@ for section in ("resource_drift", "resource_changes"):
                 '''
             }
         }
+
+        // STAGE 18: DAST SECURITY GATE
+        stage('DAST Security Gate') {
+            steps {
+                sh '''
+                    set -eu
+
+                    echo "Starting DAST security gate..."
+
+                    test -s zap-reports/zap-report.json
+
+                    python3 scripts/dast_security_gate.py                         < zap-reports/zap-report.json
+
+                    echo "DAST security policy satisfied"
+                '''
+            }
+        }
+
     }
 
     post {
@@ -709,6 +727,7 @@ for section in ("resource_drift", "resource_changes"):
                 Terraform Plan        : COMPLETED (NO APPLY)
                 Staging Deployment    : SUCCESS
                 OWASP ZAP DAST        : COMPLETED
+                DAST Security Gate    : PASSED
                 ZAP Reports           : GENERATED
                 ==========================================
             '''

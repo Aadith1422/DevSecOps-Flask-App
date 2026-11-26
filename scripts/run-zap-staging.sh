@@ -8,6 +8,17 @@ REPORT_DIR="$(pwd)/zap-reports"
 
 mkdir -p "$REPORT_DIR"
 
+# Remove previous scan reports to prevent stale report reuse.
+rm -f -- \
+    "$REPORT_DIR/zap-report.html" \
+    "$REPORT_DIR/zap-report.json" \
+    "$REPORT_DIR/zap-report.md" \
+    "$REPORT_DIR/zap_out.json" \
+    "$REPORT_DIR/zap.yaml"
+
+echo "Previous DAST reports cleared"
+
+
 cleanup() {
     echo "Cleaning up temporary ZAP network..."
 
