@@ -361,6 +361,10 @@ pipeline {
                             }
 
                             # Keep provider cache, backend metadata and plan output outside the workspace.
+                            STATE_HASH_BEFORE=$(sha256sum "$STATE")
+
+                            BASELINE_CONTAINER_ID=$(docker container inspect devsecops-terraform-test --format '{{.Id}}')
+
                             TF_DATA_DIR=$(mktemp -d)
                             export TF_DATA_DIR
                             trap 'rm -rf -- "$TF_DATA_DIR"' EXIT
@@ -597,6 +601,38 @@ for section in ("resource_drift", "resource_changes"):
                             python3 ../scripts/terraform_plan_gate.py "$CANDIDATE_ID" < "$CANDIDATE_JSON"
 
                             echo "Saved Terraform plan validated successfully"
+
+                            # Retain only the validated binary plan.
+                            case "$BUILD_NUMBER" in
+                                ''|*[!0-9]*) exit 1 ;;
+                            esac
+
+                            test "$STATE_HASH_BEFORE" = "$(sha256sum "$STATE")"
+
+                            APPROVAL_DIR="/var/lib/jenkins/terraform-state/devsecops-flask/approval-build-$BUILD_NUMBER"
+
+                            mkdir -m 700 -- "$APPROVAL_DIR"
+
+                            install -m 600 "$CANDIDATE_PLAN" "$APPROVAL_DIR/candidate.tfplan"
+
+                            cmp -s "$CANDIDATE_PLAN" "$APPROVAL_DIR/candidate.tfplan"
+
+                            echo "$CANDIDATE_ID" > "$APPROVAL_DIR/candidate-image-id"
+
+                            echo "$BASELINE_CONTAINER_ID" > "$APPROVAL_DIR/baseline-container-id"
+
+                            (
+                                cd "$APPROVAL_DIR"
+                                sha256sum candidate.tfplan
+                                echo "$STATE_HASH_BEFORE"
+                            ) > "$APPROVAL_DIR/SHA256SUMS"
+
+                            chmod 600 "$APPROVAL_DIR/SHA256SUMS"
+
+                            echo "Validated Terraform plan retained securely"
+                            echo "Terraform plan SHA-256 fingerprint:"
+                            sha256sum "$APPROVAL_DIR/candidate.tfplan"
+
                             echo "No Terraform apply performed"
                         '''
                     }
@@ -696,9 +732,75 @@ for section in ("resource_drift", "resource_changes"):
             }
         }
 
+
+        // STAGE 19: MANUAL DEPLOYMENT APPROVAL
+        stage('Manual Deployment Approval') {
+            steps {
+                script {
+                    def planHash = sh(
+                        script: 'bash scripts/verify_deployment_approval.sh',
+                        returnStdout: true
+                    ).trim()
+
+                    if (!(planHash ==~ /[0-9a-f]{64}/)) {
+                        error('Invalid saved-plan fingerprint')
+                    }
+
+                    echo "Candidate image: ${IMAGE_NAME}:${BUILD_NUMBER}"
+                    echo "Verified plan SHA-256: ${planHash}"
+                    echo "Awaiting manual deployment approval"
+                    echo "DRY RUN: Terraform apply is disabled"
+
+                    def approver = timeout(time: 10, unit: 'MINUTES') {
+                        input(
+                            id: 'DeploymentApproval',
+                            message: "Approve deployment dry run for ${IMAGE_NAME}:${BUILD_NUMBER}? Plan SHA-256: ${planHash}",
+                            ok: 'Approve Deployment',
+                            submitter: 'Aadith',
+                            submitterParameter: 'APPROVED_BY'
+                        )
+                    }
+
+                    echo "Deployment approved by: ${approver}"
+
+                    def verifiedHash = sh(
+                        script: 'bash scripts/verify_deployment_approval.sh',
+                        returnStdout: true
+                    ).trim()
+
+                    if (planHash != verifiedHash) {
+                        error('Approved Terraform plan fingerprint changed')
+                    }
+
+                    echo "Approved plan integrity: VERIFIED"
+                    echo "Candidate image identity: VERIFIED"
+                    echo "Terraform state integrity: VERIFIED"
+                    echo "Manual deployment approval: PASSED"
+                    echo "DRY RUN COMPLETE - No Terraform apply performed"
+                }
+            }
+        }
+
     }
 
     post {
+        cleanup {
+            sh '''
+                set -eu
+
+                case "$BUILD_NUMBER" in
+                    ''|*[!0-9]*) exit 1 ;;
+                esac
+
+                APPROVAL_DIR="/var/lib/jenkins/terraform-state/devsecops-flask/approval-build-$BUILD_NUMBER"
+
+                if [ -d "$APPROVAL_DIR" ] && [ ! -L "$APPROVAL_DIR" ]; then
+                    rm -rf -- "$APPROVAL_DIR"
+                    echo "Temporary deployment approval files cleaned up"
+                fi
+            '''
+        }
+
         always {
             archiveArtifacts(
                 artifacts: 'coverage.xml,trivy-report.json,trivy-image-report.json,sbom.cdx.json,zap-reports/*',
@@ -728,6 +830,7 @@ for section in ("resource_drift", "resource_changes"):
                 Staging Deployment    : SUCCESS
                 OWASP ZAP DAST        : COMPLETED
                 DAST Security Gate    : PASSED
+                Deployment Approval  : PASSED (DRY RUN)
                 ZAP Reports           : GENERATED
                 ==========================================
             '''
