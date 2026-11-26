@@ -425,7 +425,7 @@ print(tag)
                             BASELINE_LOG="$TF_DATA_DIR/baseline.log"
                             rc=0
 
-                            TF_VAR_image_name="$BASELINE_IMAGE" terraform plan \
+                            TF_VAR_image_name="$BASELINE_IMAGE" terraform plan -out="$TF_DATA_DIR/baseline.tfplan" \
                                 -input=false -no-color -detailed-exitcode -lock-timeout=30s \
                                 > "$BASELINE_LOG" 2>&1 || rc=$?
                             grep -E '^(Plan:|No changes[.]|  # )' "$BASELINE_LOG" || true
@@ -470,7 +470,13 @@ print(tag)
 
                             chmod 600 "$CANDIDATE_PLAN" "$CANDIDATE_JSON"
 
-                            echo "Terraform plan diagnostic summary"
+                            terraform show -json "$TF_DATA_DIR/baseline.tfplan" > "$TF_DATA_DIR/baseline.json" 2> "$TF_DATA_DIR/baseline-show.log"
+
+                            chmod 600 "$TF_DATA_DIR/baseline.tfplan" "$TF_DATA_DIR/baseline.json"
+
+                            for PLAN_JSON in "$TF_DATA_DIR/baseline.json" "$CANDIDATE_JSON"; do
+
+                            echo "Terraform plan diagnostic summary: $(basename "$PLAN_JSON")"
 
                             python3 -c '
 import json
@@ -487,16 +493,6 @@ allowed_addresses = {
 
 allowed_actions = {
     "no-op", "create", "delete", "update", "read"
-}
-
-allowed_fields = {
-    "id", "name", "image", "repo_digest",
-    "repo_digests", "sha256_digest",
-    "network_data", "ports", "volumes",
-    "env", "user", "privileged",
-    "security_opts", "capabilities",
-    "memory", "memory_swap", "cpu_shares",
-    "healthcheck", "remove_volumes"
 }
 
 for section in ("resource_drift", "resource_changes"):
@@ -522,15 +518,35 @@ for section in ("resource_drift", "resource_changes"):
         before = change.get("before") or {}
         after = change.get("after") or {}
 
-        changed = [
-            key for key in sorted(allowed_fields)
-            if before.get(key) != after.get(key)
-        ]
+        import re
+
+        changed = []
+
+        for key in sorted(before.keys() | after.keys()):
+
+            different = (
+                key not in before
+                or key not in after
+                or json.dumps(before[key], sort_keys=True)
+                != json.dumps(after[key], sort_keys=True)
+            )
+
+            if different:
+                if re.fullmatch("[a-zA-Z_][a-zA-Z0-9_]{0,79}", key):
+                    changed.append(key)
+                else:
+                    changed.append("UNKNOWN_ATTRIBUTE")
+
+        print("Before and after identical:", before == after)
+        print("Identity metadata identical:",
+              change.get("before_identity") == change.get("after_identity"))
 
         print("Resource:", address)
         print("Actions:", safe_actions)
         print("Changed attribute names:", changed)
-' < "$CANDIDATE_JSON"
+' < "$PLAN_JSON"
+
+                            done
 
                             echo "Validating saved Terraform plan..."
 
