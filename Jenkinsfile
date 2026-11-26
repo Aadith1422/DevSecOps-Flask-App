@@ -802,6 +802,31 @@ for section in ("resource_drift", "resource_changes"):
             }
         }
 
+
+        // STAGE 21: PRE-APPLY SECURITY VERIFICATION
+        stage('Pre-Apply Security Verification') {
+            steps {
+                withCredentials([
+                    string(
+                        credentialsId: 'devsecops-terraform-secret-key',
+                        variable: 'TF_VAR_secret_key'
+                    )
+                ]) {
+                    timeout(time: 5, unit: 'MINUTES') {
+                        sh '''
+                            set +x
+                            set -eu
+
+                            bash scripts/pre_apply_verification.sh
+
+                            echo "Final pre-apply verification completed"
+                            echo "Terraform apply remains disabled"
+                        '''
+                    }
+                }
+            }
+        }
+
     }
 
     post {
@@ -853,6 +878,7 @@ for section in ("resource_drift", "resource_changes"):
                 DAST Security Gate    : PASSED
                 Deployment Approval  : PASSED (DRY RUN)
                 Pre-Deployment Backup: PASSED
+                Pre-Apply Verification: PASSED
                 ZAP Reports           : GENERATED
                 ==========================================
             '''
