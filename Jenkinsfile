@@ -748,14 +748,25 @@ for section in ("resource_drift", "resource_changes"):
 
                     echo "Candidate image: ${IMAGE_NAME}:${BUILD_NUMBER}"
                     echo "Verified plan SHA-256: ${planHash}"
+                    def contextHash = sh(
+                        script: 'bash scripts/verify_deployment_approval.sh --context',
+                        returnStdout: true
+                    ).trim()
+
+                    if (!(contextHash ==~ /[0-9a-f]{64}/)) {
+                        error('Invalid deployment context fingerprint')
+                    }
+
+                    echo "Deployment context SHA-256: ${contextHash}"
+
                     echo "Awaiting manual deployment approval"
-                    echo "DRY RUN: Terraform apply is disabled"
+                    echo "ACTUAL DEPLOYMENT: Terraform test environment on port 5052"
 
                     def approver = timeout(time: 10, unit: 'MINUTES') {
                         input(
                             id: 'DeploymentApproval',
-                            message: "Approve deployment dry run for ${IMAGE_NAME}:${BUILD_NUMBER}? Plan SHA-256: ${planHash}",
-                            ok: 'Approve Deployment',
+                            message: "Approve ACTUAL Terraform test deployment for ${IMAGE_NAME}:${BUILD_NUMBER}? Plan SHA-256: ${planHash}",
+                            ok: 'Approve Actual Deployment',
                             submitter: 'Aadith',
                             submitterParameter: 'APPROVED_BY'
                         )
@@ -772,13 +783,24 @@ for section in ("resource_drift", "resource_changes"):
                         error('Approved Terraform plan fingerprint changed')
                     }
 
+                    def verifiedContext = sh(
+                        script: 'bash scripts/verify_deployment_approval.sh --context',
+                        returnStdout: true
+                    ).trim()
+
+                    if (contextHash != verifiedContext) {
+                        error('Approved deployment context changed')
+                    }
+
+                    env.APPROVED_CONTEXT_SHA256 = verifiedContext
+
                     env.APPROVED_PLAN_SHA256 = verifiedHash
 
                     echo "Approved plan integrity: VERIFIED"
                     echo "Candidate image identity: VERIFIED"
                     echo "Terraform state integrity: VERIFIED"
                     echo "Manual deployment approval: PASSED"
-                    echo "DRY RUN COMPLETE - No Terraform apply performed"
+                    echo "Approval complete - Deployment pending final verification"
                 }
             }
         }
@@ -797,7 +819,7 @@ for section in ("resource_drift", "resource_changes"):
                     bash scripts/pre_deployment_backup.sh
 
                     echo "Pre-deployment backup completed"
-                    echo "DRY RUN: Terraform apply remains disabled"
+                    echo "Backup completed - Terraform deployment pending"
                 '''
             }
         }
@@ -820,9 +842,32 @@ for section in ("resource_drift", "resource_changes"):
                             bash scripts/pre_apply_verification.sh
 
                             echo "Final pre-apply verification completed"
-                            echo "Terraform apply remains disabled"
+                            echo "Verification completed - Terraform deployment pending"
                         '''
                     }
+                }
+            }
+        }
+
+
+        // STAGE 22: SECURE TERRAFORM APPLY
+        stage('Secure Terraform Apply') {
+            steps {
+                withCredentials([
+                    string(
+                        credentialsId: 'devsecops-terraform-secret-key',
+                        variable: 'TF_VAR_secret_key'
+                    )
+                ]) {
+                    sh '''
+                        set +x
+                        set -eu
+
+                        test -n "$APPROVED_PLAN_SHA256"
+                        test -n "$APPROVED_CONTEXT_SHA256"
+
+                        bash scripts/pre_apply_verification.sh --apply
+                    '''
                 }
             }
         }
@@ -876,9 +921,11 @@ for section in ("resource_drift", "resource_changes"):
                 Staging Deployment    : SUCCESS
                 OWASP ZAP DAST        : COMPLETED
                 DAST Security Gate    : PASSED
-                Deployment Approval  : PASSED (DRY RUN)
+                Deployment Approval  : PASSED
                 Pre-Deployment Backup: PASSED
                 Pre-Apply Verification: PASSED
+                Terraform Deployment  : SUCCESS
+                Runtime Verification  : PASSED
                 ZAP Reports           : GENERATED
                 ==========================================
             '''

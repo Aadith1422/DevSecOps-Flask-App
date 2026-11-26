@@ -56,5 +56,28 @@ curl -fsS --max-time 5 \
     http://127.0.0.1:5052/health >/dev/null
 
 # Return only the verified plan fingerprint.
-DIGEST=$(sha256sum candidate.tfplan)
-echo "${DIGEST%% *}"
+# Require the expected plan and state checksum entries.
+sha256sum candidate.tfplan "$ROOT/terraform.tfstate" |
+    cmp -s - SHA256SUMS
+
+case "${1:-}" in
+    --context)
+        test -s "$WORKSPACE/zap-reports/zap-report.json"
+
+        {
+            sha256sum candidate.tfplan SHA256SUMS
+            sha256sum candidate-image-id baseline-container-id
+            sha256sum "$WORKSPACE/zap-reports/zap-report.json"
+
+            docker container inspect devsecops-flask-staging \
+                --format '{{.Id}} {{.State.StartedAt}}'
+        } | sha256sum | cut -d ' ' -f 1
+        ;;
+    "")
+        DIGEST=$(sha256sum candidate.tfplan)
+        echo "${DIGEST%% *}"
+        ;;
+    *)
+        exit 1
+        ;;
+esac

@@ -2,6 +2,13 @@
 set -euo pipefail
 umask 077
 
+MODE="${1:-verify}"
+
+case "$MODE" in
+    verify|--apply) ;;
+    *) exit 1 ;;
+esac
+
 ROOT="/var/lib/jenkins/terraform-state/devsecops-flask"
 STATE="$ROOT/terraform.tfstate"
 
@@ -21,6 +28,11 @@ test -n "${APPROVED_PLAN_SHA256:-}"
 VERIFIED_HASH=$(bash scripts/verify_deployment_approval.sh)
 
 test "$VERIFIED_HASH" = "$APPROVED_PLAN_SHA256"
+
+test -n "${APPROVED_CONTEXT_SHA256:-}"
+
+test "$(bash scripts/verify_deployment_approval.sh --context)" \
+    = "$APPROVED_CONTEXT_SHA256"
 
 echo "Approved plan integrity: VERIFIED"
 
@@ -112,21 +124,35 @@ echo "Current deployed image: $BASELINE_IMAGE"
 echo "Baseline image identity: VERIFIED"
 
 # Use private temporary storage for Terraform.
-TF_DATA_DIR=$(mktemp -d "$ROOT/pre-apply-XXXXXXXX")
+TF_DATA_DIR="$APPROVAL_DIR/terraform-data"
 export TF_DATA_DIR
 
-trap 'rm -rf -- "$TF_DATA_DIR"' EXIT
+if [ "$MODE" = "verify" ]; then
 
-echo "Initializing Terraform for final verification..."
+    mkdir -m 700 "$TF_DATA_DIR"
 
-if ! terraform -chdir=terraform init \
-    -input=false \
-    -reconfigure \
-    -lockfile=readonly \
-    -no-color > "$TF_DATA_DIR/init.log" 2>&1; then
+    echo "Initializing Terraform for final verification..."
 
-    echo "Terraform initialization failed"
-    exit 1
+    if ! terraform -chdir=terraform init \
+        -input=false \
+        -reconfigure \
+        -lockfile=readonly \
+        -no-color > "$TF_DATA_DIR/init.log" 2>&1; then
+
+        echo "Terraform initialization failed"
+        exit 1
+    fi
+
+else
+
+    test -d "$TF_DATA_DIR"
+    test ! -L "$TF_DATA_DIR"
+    test -O "$TF_DATA_DIR"
+    test "$(stat -c '%a' "$TF_DATA_DIR")" = "700"
+    test -d "$TF_DATA_DIR/providers"
+
+    echo "Reusing initialized Terraform provider directory"
+
 fi
 
 echo "Running fresh infrastructure drift check..."
@@ -167,7 +193,8 @@ CANDIDATE_ID=$(cat "$APPROVAL_DIR/candidate-image-id")
 terraform -chdir=terraform show \
     -json "$APPROVAL_DIR/candidate.tfplan" \
     2> "$TF_DATA_DIR/candidate-show.log" |
-    python3 scripts/terraform_plan_gate.py "$CANDIDATE_ID"
+    python3 scripts/terraform_plan_gate.py "$CANDIDATE_ID" |
+    tee "$TF_DATA_DIR/candidate-gate.log"
 
 # Final approval and state consistency verification.
 test "$(bash scripts/verify_deployment_approval.sh)" \
@@ -184,5 +211,55 @@ echo "Backup integrity: VERIFIED"
 echo "Docker image identity: VERIFIED"
 echo "Infrastructure drift: NONE DETECTED"
 echo "Terraform state: UNCHANGED"
-echo "DRY RUN: No Terraform apply performed"
+echo "=========================================="
+
+if [ "$MODE" != "--apply" ]; then
+    echo "Verification completed - No Terraform apply performed"
+    exit 0
+fi
+
+# This deployment must use the validated replacement plan.
+grep -Fxq "Decision: REPLACE_APPLICATION" \
+    "$TF_DATA_DIR/candidate-gate.log"
+
+# Record protected infrastructure identities.
+docker network inspect devsecops-terraform-network \
+    --format '{{.Id}}' > "$APPROVAL_DIR/network-id-before"
+
+docker volume inspect devsecops-terraform-data \
+    --format '{{json .}}' |
+    sha256sum > "$APPROVAL_DIR/volume-hash-before"
+
+# Recheck approval immediately before applying.
+test "$(bash scripts/verify_deployment_approval.sh --context)" \
+    = "$APPROVED_CONTEXT_SHA256"
+
+test "$(bash scripts/verify_deployment_approval.sh)" \
+    = "$APPROVED_PLAN_SHA256"
+
+cmp -s "$STATE" "$BACKUP_DIR/terraform.tfstate"
+
+(
+    cd "$BACKUP_DIR"
+    sha256sum -c --strict SHA256SUMS
+)
+
+echo "Applying the exact approved Terraform plan..."
+
+if ! terraform -chdir=terraform apply \
+    -input=false \
+    -no-color \
+    -lock-timeout=30s \
+    "$APPROVAL_DIR/candidate.tfplan" \
+    > "$TF_DATA_DIR/apply.log" 2>&1; then
+
+    echo "Terraform apply failed - manual investigation required"
+    exit 1
+fi
+
+echo "Terraform apply completed"
+
+bash scripts/verify_deployed_runtime.sh "$BACKUP_DIR"
+
+echo "SECURE TERRAFORM DEPLOYMENT SUCCESSFUL"
 echo "=========================================="
