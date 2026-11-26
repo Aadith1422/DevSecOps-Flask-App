@@ -18,6 +18,168 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def has_unknown(value):
+    if isinstance(value, dict):
+        return any(has_unknown(item) for item in value.values())
+
+    if isinstance(value, list):
+        return any(has_unknown(item) for item in value)
+
+    return value is not False
+
+
+def single_block(values, name):
+    blocks = values.get(name)
+
+    require(
+        isinstance(blocks, list)
+        and len(blocks) == 1
+        and isinstance(blocks[0], dict),
+        "Invalid planned block: " + name
+    )
+
+    return blocks[0]
+
+
+def validate_container_security(change):
+    after = change["after"]
+    unknown = change.get("after_unknown")
+
+    require(
+        isinstance(unknown, dict),
+        "Missing planned unknown-value metadata"
+    )
+
+    expected = {
+        "name": "devsecops-terraform-test",
+        "user": "appuser",
+        "restart": "unless-stopped",
+        "privileged": False,
+        "security_opts": ["no-new-privileges:true"],
+        "memory": 512,
+        "memory_swap": 1024,
+        "cpu_shares": 512
+    }
+
+    critical_fields = set(expected) | {
+        "image", "capabilities", "ports",
+        "networks_advanced", "volumes",
+        "healthcheck", "mounts", "devices"
+    }
+
+    for field in critical_fields:
+        require(
+            not has_unknown(unknown.get(field, False)),
+            "Unknown security-critical value: " + field
+        )
+
+    for field, value in expected.items():
+        require(
+            field in after
+            and type(after[field]) is type(value)
+            and after[field] == value,
+            "Unsafe container setting: " + field
+        )
+
+    capabilities = single_block(after, "capabilities")
+
+    require(
+        capabilities.get("drop") == ["ALL"]
+        and capabilities.get("add") in (None, []),
+        "Unsafe Linux capabilities"
+    )
+
+    port = single_block(after, "ports")
+
+    require(
+        port.get("internal") == 5000
+        and port.get("external") == 5052
+        and port.get("ip") == "127.0.0.1"
+        and port.get("protocol") == "tcp",
+        "Unsafe container port configuration"
+    )
+
+    network = single_block(after, "networks_advanced")
+
+    require(
+        network.get("name") == "devsecops-terraform-network",
+        "Unexpected Docker network"
+    )
+
+    volume = single_block(after, "volumes")
+
+    require(
+        volume.get("volume_name") == "devsecops-terraform-data"
+        and volume.get("container_path") == "/app/instance"
+        and volume.get("read_only") is False
+        and volume.get("host_path") in (None, "")
+        and volume.get("from_container") in (None, ""),
+        "Unsafe persistent volume attachment"
+    )
+
+    health = single_block(after, "healthcheck")
+
+    require(
+        health.get("test") == [
+            "CMD",
+            "python",
+            "-c",
+            "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)"
+        ]
+        and health.get("interval") == "30s"
+        and health.get("timeout") == "5s"
+        and health.get("retries") == 3
+        and health.get("start_period") == "30s",
+        "Invalid container health check"
+    )
+
+    for field in ("mounts", "devices"):
+        require(
+            after.get(field) in (None, []),
+            "Unexpected container setting: " + field
+        )
+
+
+def validate_protected_resource(address, change):
+    before = change.get("before")
+    after = change.get("after")
+
+    require(
+        isinstance(before, dict)
+        and isinstance(after, dict)
+        and json.dumps(before, sort_keys=True)
+        == json.dumps(after, sort_keys=True),
+        "Protected resource attributes changed"
+    )
+
+    require(
+        change.get("before_identity") == change.get("after_identity"),
+        "Protected resource identity changed"
+    )
+
+    require(
+        not has_unknown(change.get("after_unknown", {})),
+        "Unknown protected resource values"
+    )
+
+    expected = {
+        NETWORK: {
+            "name": "devsecops-terraform-network",
+            "driver": "bridge"
+        },
+        VOLUME: {
+            "name": "devsecops-terraform-data",
+            "driver": "local"
+        }
+    }
+
+    for field, value in expected[address].items():
+        require(
+            after.get(field) == value,
+            "Unexpected protected resource configuration"
+        )
+
+
 def validate_plan(plan, expected_image):
 
     require(
@@ -56,6 +218,11 @@ def validate_plan(plan, expected_image):
     require(
         plan.get("deferred_changes", []) == [],
         "Deferred changes are not permitted"
+    )
+
+    require(
+        plan.get("action_invocations", []) == [],
+        "Unexpected action invocations"
     )
 
     changes = plan.get("resource_changes")
@@ -131,6 +298,8 @@ def validate_plan(plan, expected_image):
                 "Candidate image identity mismatch"
             )
 
+            validate_container_security(change)
+
             replacement = actions == ["delete", "create"]
 
         else:
@@ -139,6 +308,9 @@ def validate_plan(plan, expected_image):
                 actions == ["no-op"],
                 "Unexpected change to protected resource"
             )
+
+            if address in (NETWORK, VOLUME):
+                validate_protected_resource(address, change)
 
     require(
         REQUIRED.issubset(seen),

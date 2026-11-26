@@ -5,6 +5,7 @@ pipeline {
         timestamps()
         skipDefaultCheckout(true)
         disableConcurrentBuilds()
+        disableRestartFromStage()
     }
 
     environment {

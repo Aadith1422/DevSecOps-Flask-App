@@ -1,5 +1,6 @@
 
 import json
+from copy import deepcopy
 import subprocess
 import sys
 from pathlib import Path
@@ -17,14 +18,77 @@ IMAGE = "data.docker_image.flask_image"
 CANDIDATE = "sha256:" + "a" * 64
 
 
+def secure_container():
+    return {
+        "image": CANDIDATE,
+        "name": "devsecops-terraform-test",
+        "user": "appuser",
+        "restart": "unless-stopped",
+        "privileged": False,
+        "security_opts": ["no-new-privileges:true"],
+        "memory": 512,
+        "memory_swap": 1024,
+        "cpu_shares": 512,
+        "capabilities": [
+            {"drop": ["ALL"], "add": []}
+        ],
+        "ports": [{
+            "internal": 5000,
+            "external": 5052,
+            "ip": "127.0.0.1",
+            "protocol": "tcp"
+        }],
+        "networks_advanced": [{
+            "name": "devsecops-terraform-network"
+        }],
+        "volumes": [{
+            "volume_name": "devsecops-terraform-data",
+            "container_path": "/app/instance",
+            "read_only": False,
+            "host_path": "",
+            "from_container": ""
+        }],
+        "healthcheck": [{
+            "test": [
+                "CMD",
+                "python",
+                "-c",
+                "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)"
+            ],
+            "interval": "30s",
+            "timeout": "5s",
+            "retries": 3,
+            "start_period": "30s"
+        }],
+        "mounts": [],
+        "devices": []
+    }
+
+
 def resource(address, actions, after=None):
+
+    defaults = {
+        NETWORK: {
+            "name": "devsecops-terraform-network",
+            "driver": "bridge"
+        },
+        VOLUME: {
+            "name": "devsecops-terraform-data",
+            "driver": "local"
+        }
+    }
+
+    if after is None:
+        after = defaults.get(address, {})
 
     return {
         "address": address,
         "mode": "data" if address == IMAGE else "managed",
         "change": {
             "actions": actions,
+            "before": deepcopy(after),
             "after": after,
+            "after_unknown": {}
         },
     }
 
@@ -38,7 +102,7 @@ def valid_plan():
         "applyable": True,
         "resource_drift": [],
         "resource_changes": [
-            resource(APP, ["delete", "create"], {"image": CANDIDATE}),
+            resource(APP, ["delete", "create"], secure_container()),
             resource(NETWORK, ["no-op"]),
             resource(VOLUME, ["no-op"]),
         ],
@@ -290,3 +354,137 @@ def test_cli_unreadable_input(monkeypatch):
     monkeypatch.setattr(sys, "stdin", UnreadableInput())
 
     assert main([CANDIDATE]) == 1
+
+
+@pytest.mark.parametrize("field,value", [
+    ("name", "unexpected-container"),
+    ("user", "root"),
+    ("restart", "no"),
+    ("privileged", True),
+    ("security_opts", []),
+    ("memory", 0),
+    ("memory_swap", -1),
+    ("cpu_shares", 0),
+    ("capabilities", [{"drop": []}]),
+    ("capabilities", [{"drop": ["ALL"], "add": ["SYS_ADMIN"]}]),
+    ("ports", []),
+    ("ports", [{"internal": 5000, "external": 5052,
+                "ip": "0.0.0.0", "protocol": "tcp"}]),
+    ("networks_advanced", [{"name": "unexpected-network"}]),
+    ("volumes", [{"volume_name": "unexpected-volume",
+                  "container_path": "/app/instance",
+                  "read_only": False}]),
+    ("volumes", []),
+    ("healthcheck", []),
+    ("mounts", [{"source": "/host"}]),
+    ("devices", [{"host_path": "/dev/example"}]),
+])
+def test_unsafe_container_configuration(field, value):
+    plan = valid_plan()
+
+    plan["resource_changes"][0]["change"]["after"][field] = value
+
+    with pytest.raises(ValueError):
+        validate_plan(plan, CANDIDATE)
+
+
+@pytest.mark.parametrize("field", [
+    "user", "privileged", "memory", "security_opts",
+    "ports", "volumes", "healthcheck", "image"
+])
+def test_unknown_security_configuration(field):
+    plan = valid_plan()
+
+    plan["resource_changes"][0]["change"]["after_unknown"][field] = True
+
+    with pytest.raises(ValueError):
+        validate_plan(plan, CANDIDATE)
+
+
+def test_nested_unknown_value():
+    plan = valid_plan()
+
+    plan["resource_changes"][0]["change"]["after_unknown"]["ports"] = [
+        {"ip": True}
+    ]
+
+    with pytest.raises(ValueError):
+        validate_plan(plan, CANDIDATE)
+
+
+def test_known_nested_metadata():
+    plan = valid_plan()
+
+    plan["resource_changes"][0]["change"]["after_unknown"]["ports"] = [
+        {"ip": False}
+    ]
+
+    assert validate_plan(plan, CANDIDATE) == "REPLACE_APPLICATION"
+
+
+def test_missing_security_attribute():
+    plan = valid_plan()
+
+    del plan["resource_changes"][0]["change"]["after"]["user"]
+
+    with pytest.raises(ValueError):
+        validate_plan(plan, CANDIDATE)
+
+
+def test_missing_unknown_metadata():
+    plan = valid_plan()
+
+    del plan["resource_changes"][0]["change"]["after_unknown"]
+
+    with pytest.raises(ValueError):
+        validate_plan(plan, CANDIDATE)
+
+
+@pytest.mark.parametrize("index", [1, 2])
+def test_protected_resource_attributes_changed(index):
+    plan = valid_plan()
+
+    plan["resource_changes"][index]["change"]["after"]["name"] = "changed"
+
+    with pytest.raises(ValueError):
+        validate_plan(plan, CANDIDATE)
+
+
+def test_protected_resource_identity_changed():
+    plan = valid_plan()
+
+    plan["resource_changes"][1]["change"]["before_identity"] = {"id": "old"}
+    plan["resource_changes"][1]["change"]["after_identity"] = {"id": "new"}
+
+    with pytest.raises(ValueError):
+        validate_plan(plan, CANDIDATE)
+
+
+def test_unknown_protected_resource():
+    plan = valid_plan()
+
+    plan["resource_changes"][2]["change"]["after_unknown"] = {"name": True}
+
+    with pytest.raises(ValueError):
+        validate_plan(plan, CANDIDATE)
+
+
+def test_unexpected_protected_resource_configuration():
+    plan = valid_plan()
+
+    change = plan["resource_changes"][2]["change"]
+
+    change["before"]["driver"] = "unexpected"
+    change["after"]["driver"] = "unexpected"
+
+    with pytest.raises(ValueError):
+        validate_plan(plan, CANDIDATE)
+
+
+def test_unexpected_action_invocation():
+    plan = valid_plan()
+
+    plan["action_invocations"] = [{}]
+
+    with pytest.raises(ValueError):
+        validate_plan(plan, CANDIDATE)

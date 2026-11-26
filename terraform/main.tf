@@ -1,6 +1,11 @@
 # Dedicated Docker network
 
 resource "docker_network" "flask_network" {
+
+  lifecycle {
+    prevent_destroy = true
+  }
+
   name   = "devsecops-terraform-network"
   driver = "bridge"
 }
@@ -8,6 +13,11 @@ resource "docker_network" "flask_network" {
 # Persistent database volume
 
 resource "docker_volume" "flask_data" {
+
+  lifecycle {
+    prevent_destroy = true
+  }
+
   name = "devsecops-terraform-data"
 }
 
