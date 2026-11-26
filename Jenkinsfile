@@ -375,10 +375,57 @@ pipeline {
                             done
                             echo "Existing Terraform state verified"
 
-                            # Initial handover: require the deployed build 30 to have no drift.
+                            # Dynamically identify the deployed Terraform image.
+                            BASELINE_IMAGE=$(python3 -c '
+import json
+import re
+import sys
+
+with open(sys.argv[1]) as file:
+    state = json.load(file)
+
+images = [
+    instance["attributes"]
+    for resource in state["resources"]
+    if resource["type"] == "docker_image"
+    and resource["name"] == "flask_image"
+    and resource["mode"] == "data"
+    and not resource.get("module")
+    for instance in resource["instances"]
+]
+
+if len(images) != 1:
+    sys.exit("Expected exactly one Terraform image entry")
+
+tag = images[0].get("name")
+
+if not isinstance(tag, str) or not re.fullmatch(
+    re.escape(sys.argv[2]) + ":[0-9]+", tag
+):
+    sys.exit("Invalid deployed image tag")
+
+print(tag)
+' "$STATE" "$IMAGE_NAME")
+
+                            echo "Current Terraform image: $BASELINE_IMAGE"
+                            echo "Candidate Docker image: ${IMAGE_NAME}:${BUILD_NUMBER}"
+
+                            BASELINE_ID=$(docker image inspect "$BASELINE_IMAGE" --format '{{.Id}}')
+
+                            RUNNING_ID=$(docker container inspect devsecops-terraform-test --format '{{.Image}}')
+
+                            if [ "$BASELINE_ID" != "$RUNNING_ID" ]; then
+                                echo "ERROR: Running container image mismatch"
+                                exit 1
+                            fi
+
+                            echo "Deployed image identity verified"
+
+                            # Detect infrastructure drift.
                             BASELINE_LOG="$TF_DATA_DIR/baseline.log"
                             rc=0
-                            TF_VAR_image_name="${IMAGE_NAME}:30" terraform plan \
+
+                            TF_VAR_image_name="$BASELINE_IMAGE" terraform plan \
                                 -input=false -no-color -detailed-exitcode -lock-timeout=30s \
                                 > "$BASELINE_LOG" 2>&1 || rc=$?
                             grep -E '^(Plan:|No changes[.]|  # )' "$BASELINE_LOG" || true
@@ -388,18 +435,47 @@ pipeline {
                                 exit 1
                             fi
 
-                            # Plan the newly built and image-scanned candidate; do not apply it.
+                            # Generate and validate the exact candidate plan.
+                            CANDIDATE_IMAGE="${IMAGE_NAME}:${BUILD_NUMBER}"
+
+                            CANDIDATE_ID=$(docker image inspect "$CANDIDATE_IMAGE" --format '{{.Id}}')
+
+                            CANDIDATE_PLAN="$TF_DATA_DIR/candidate.tfplan"
+                            CANDIDATE_JSON="$TF_DATA_DIR/candidate.json"
                             CANDIDATE_LOG="$TF_DATA_DIR/candidate.log"
+
                             rc=0
-                            TF_VAR_image_name="${IMAGE_NAME}:${BUILD_NUMBER}" terraform plan \
-                                -input=false -no-color -detailed-exitcode -lock-timeout=30s \
-                                > "$CANDIDATE_LOG" 2>&1 || rc=$?
-                            grep -E '^(Plan:|No changes[.]|  # )' "$CANDIDATE_LOG" || true
+
+                            TF_VAR_image_name="$CANDIDATE_IMAGE" terraform plan -input=false -no-color -detailed-exitcode -lock-timeout=30s -out="$CANDIDATE_PLAN" > "$CANDIDATE_LOG" 2>&1 || rc=$?
+
                             echo "Candidate Terraform plan exit code: $rc"
+
                             case "$rc" in
-                                0|2) echo "Terraform planning completed; no Terraform apply performed" ;;
-                                *) echo "Candidate Terraform plan failed"; exit 1 ;;
+                                0|2)
+                                    echo "Candidate plan generated successfully"
+                                    ;;
+                                *)
+                                    echo "Candidate Terraform plan failed"
+                                    exit 1
+                                    ;;
                             esac
+
+                            test -s "$CANDIDATE_PLAN"
+
+                            grep -E '^(Plan:|No changes[.])' "$CANDIDATE_LOG" || true
+
+                            terraform show -json "$CANDIDATE_PLAN" > "$CANDIDATE_JSON" 2> "$TF_DATA_DIR/show.log"
+
+                            test -s "$CANDIDATE_JSON"
+
+                            chmod 600 "$CANDIDATE_PLAN" "$CANDIDATE_JSON"
+
+                            echo "Validating saved Terraform plan..."
+
+                            python3 ../scripts/terraform_plan_gate.py "$CANDIDATE_JSON" "$CANDIDATE_ID"
+
+                            echo "Saved Terraform plan validated successfully"
+                            echo "No Terraform apply performed"
                         '''
                     }
                 }
