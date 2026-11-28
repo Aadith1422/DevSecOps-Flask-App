@@ -755,6 +755,22 @@ for section in ("resource_drift", "resource_changes"):
 
                             chmod 600 "$APPROVAL_DIR/SHA256SUMS"
 
+                            mkdir -m 700 "$APPROVAL_DIR/terraform-data"
+
+                            install -m 600 "$TF_DATA_DIR/terraform.tfstate" "$APPROVAL_DIR/terraform-data/terraform.tfstate"
+
+                            cp -aL "$TF_DATA_DIR/providers" "$APPROVAL_DIR/terraform-data/providers"
+
+                            chmod -R go-rwx "$APPROVAL_DIR/terraform-data"
+
+                            bash "$WORKSPACE/scripts/terraform_provider_manifest.sh" "$APPROVAL_DIR/terraform-data" > "$APPROVAL_DIR/provider-environment.sha256"
+
+                            chmod 600 "$APPROVAL_DIR/provider-environment.sha256"
+
+                            echo "Initialized Terraform provider retained securely"
+
+                            echo "Terraform provider integrity manifest generated"
+
                             echo "Validated Terraform plan retained securely"
                             echo "Terraform plan SHA-256 fingerprint:"
                             sha256sum "$APPROVAL_DIR/candidate.tfplan"

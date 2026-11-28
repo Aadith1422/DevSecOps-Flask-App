@@ -127,33 +127,23 @@ echo "Baseline image identity: VERIFIED"
 TF_DATA_DIR="$APPROVAL_DIR/terraform-data"
 export TF_DATA_DIR
 
-if [ "$MODE" = "verify" ]; then
+echo "Reusing initialized Terraform provider environment..."
 
-    mkdir -m 700 "$TF_DATA_DIR"
+test -d "$TF_DATA_DIR"
+test ! -L "$TF_DATA_DIR"
+test -O "$TF_DATA_DIR"
 
-    echo "Initializing Terraform for final verification..."
+test -s "$APPROVAL_DIR/provider-environment.sha256"
+test ! -L "$APPROVAL_DIR/provider-environment.sha256"
 
-    if ! terraform -chdir=terraform init \
-        -input=false \
-        -reconfigure \
-        -lockfile=readonly \
-        -no-color > "$TF_DATA_DIR/init.log" 2>&1; then
+bash scripts/terraform_provider_manifest.sh "$TF_DATA_DIR" |
+    cmp -s - "$APPROVAL_DIR/provider-environment.sha256"
 
-        echo "Terraform initialization failed"
-        exit 1
-    fi
+echo "Terraform provider integrity: VERIFIED"
 
-else
+terraform -chdir=terraform validate -no-color
 
-    test -d "$TF_DATA_DIR"
-    test ! -L "$TF_DATA_DIR"
-    test -O "$TF_DATA_DIR"
-    test "$(stat -c '%a' "$TF_DATA_DIR")" = "700"
-    test -d "$TF_DATA_DIR/providers"
-
-    echo "Reusing initialized Terraform provider directory"
-
-fi
+echo "Retained Terraform environment: VERIFIED"
 
 echo "Running fresh infrastructure drift check..."
 

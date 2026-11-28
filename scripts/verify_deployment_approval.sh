@@ -29,6 +29,13 @@ done
 # Verify the retained plan and Terraform state.
 sha256sum --check --status SHA256SUMS
 
+test -s provider-environment.sha256
+test ! -L provider-environment.sha256
+
+bash "$WORKSPACE/scripts/terraform_provider_manifest.sh" "$APPROVAL_DIR/terraform-data" |
+    cmp -s - provider-environment.sha256
+
+
 bash "$WORKSPACE/scripts/verify_selected_image.sh" >&2
 
 bash "$WORKSPACE/scripts/release_evidence.sh" verify >&2
@@ -74,7 +81,7 @@ case "${1:-}" in
         {
             printf '%s\n' "$RELEASE_MODE" "$DEPLOY_IMAGE" "$DEPLOY_IMAGE_ID"
             printf '%s\n' "$RELEASE_EVIDENCE_SHA256"
-            sha256sum candidate.tfplan SHA256SUMS
+            sha256sum candidate.tfplan SHA256SUMS provider-environment.sha256
             sha256sum candidate-image-id baseline-container-id
             sha256sum "$WORKSPACE/zap-reports/zap-report.json"
 
