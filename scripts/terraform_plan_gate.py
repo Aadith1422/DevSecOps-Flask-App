@@ -180,6 +180,72 @@ def validate_protected_resource(address, change):
         )
 
 
+def validate_normalization_drift(drift):
+    """Accept only Docker provider null-to-empty representation changes."""
+    require(isinstance(drift, list), "Invalid infrastructure drift metadata")
+    if not drift:
+        return None
+
+    require(
+        len(drift) == 1 and isinstance(drift[0], dict),
+        "Infrastructure drift detected: unexpected resources"
+    )
+    resource = drift[0]
+    require(
+        resource.get("address") == APP
+        and resource.get("mode") == "managed"
+        and resource.get("type", "docker_container") == "docker_container"
+        and resource.get("name", "flask_app") == "flask_app"
+        and not any(key in resource for key in (
+            "module_address", "index", "deposed", "previous_address"
+        )),
+        "Infrastructure drift detected: unexpected resource identity"
+    )
+
+    change = resource.get("change")
+    require(
+        isinstance(change, dict)
+        and change.get("actions") == ["update"]
+        and change.get("importing") is None
+        and not change.get("replace_paths")
+        and change.get("before_identity") == change.get("after_identity")
+        and not has_unknown(change.get("after_unknown", {})),
+        "Infrastructure drift detected: unexpected change metadata"
+    )
+    before = change.get("before")
+    after = change.get("after")
+    require(
+        isinstance(before, dict) and isinstance(after, dict)
+        and before.keys() == after.keys(),
+        "Infrastructure drift detected: invalid attributes"
+    )
+    allowed = {
+        "dns": [], "dns_opts": [], "dns_search": [], "group_add": [],
+        "log_opts": {}, "storage_opts": {}, "sysctls": {}, "tmpfs": {},
+    }
+    changed = {
+        key for key in before
+        if json.dumps(before[key], sort_keys=True)
+        != json.dumps(after[key], sort_keys=True)
+    }
+    require(
+        bool(changed) and changed.issubset(allowed)
+        and all(before[key] is None
+                and type(after[key]) is type(allowed[key])
+                and after[key] == allowed[key] for key in changed),
+        "Infrastructure drift detected: not an approved empty normalization"
+    )
+    require(
+        isinstance(after.get("id"), str)
+        and bool(re.fullmatch(r"[0-9a-f]{64}", after["id"]))
+        and isinstance(after.get("image"), str)
+        and bool(re.fullmatch(r"sha256:[0-9a-f]{64}", after["image"])),
+        "Infrastructure drift detected: invalid container or image identity"
+    )
+    validate_container_security({"after": after, "after_unknown": {}})
+    return after
+
+
 def validate_plan(plan, expected_image):
 
     require(
@@ -210,9 +276,8 @@ def validate_plan(plan, expected_image):
         "Terraform plan is incomplete"
     )
 
-    require(
-        plan.get("resource_drift", []) == [],
-        "Infrastructure drift detected"
+    refreshed_container = validate_normalization_drift(
+        plan.get("resource_drift", [])
     )
 
     require(
@@ -300,6 +365,19 @@ def validate_plan(plan, expected_image):
 
             validate_container_security(change)
 
+            if refreshed_container is not None:
+                require(
+                    json.dumps(change.get("before"), sort_keys=True)
+                    == json.dumps(refreshed_container, sort_keys=True),
+                    "Infrastructure drift detected: refreshed state mismatch"
+                )
+                if actions == ["no-op"]:
+                    require(
+                        json.dumps(after, sort_keys=True)
+                        == json.dumps(refreshed_container, sort_keys=True),
+                        "Infrastructure drift detected: inconsistent no-op"
+                    )
+
             replacement = actions == ["delete", "create"]
 
         else:
@@ -360,6 +438,9 @@ def main(argv):
     print("Candidate image identity: VERIFIED")
     print("Docker network: PROTECTED")
     print("Persistent volume: PROTECTED")
+    if plan.get("resource_drift"):
+        print("Known Docker empty-value normalization: VERIFIED")
+    print("Unauthorized infrastructure drift: NONE DETECTED")
     print("Decision:", decision)
     print("Terraform plan security gate PASSED")
     print("==========================================")

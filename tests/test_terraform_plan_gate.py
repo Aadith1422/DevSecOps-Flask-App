@@ -488,3 +488,168 @@ def test_unexpected_action_invocation():
 
     with pytest.raises(ValueError):
         validate_plan(plan, CANDIDATE)
+
+
+NORMALIZED_FIELDS = {
+    "dns": [], "dns_opts": [], "dns_search": [], "group_add": [],
+    "log_opts": {}, "storage_opts": {}, "sysctls": {}, "tmpfs": {},
+}
+
+
+def plan_with_normalization(fields=None, replacement=True):
+    if fields is None:
+        fields = NORMALIZED_FIELDS
+    plan = valid_plan()
+    before = secure_container()
+    before["id"] = "c" * 64
+    before["image"] = "sha256:" + ("b" if replacement else "a") * 64
+    before.update({key: None for key in fields})
+    refreshed = deepcopy(before)
+    refreshed.update(deepcopy(fields))
+    drift = resource(APP, ["update"], refreshed)
+    drift["change"]["before"] = before
+    plan["resource_drift"] = [drift]
+    change = plan["resource_changes"][0]["change"]
+    change["before"] = deepcopy(refreshed)
+    if not replacement:
+        change["after"] = deepcopy(refreshed)
+        change["actions"] = ["no-op"]
+        plan["applyable"] = False
+    return plan
+
+
+@pytest.mark.parametrize("replacement,decision", [
+    (True, "REPLACE_APPLICATION"), (False, "NO_CHANGES")
+])
+def test_all_known_normalizations(replacement, decision):
+    plan = plan_with_normalization(replacement=replacement)
+    assert validate_plan(plan, CANDIDATE) == decision
+
+
+@pytest.mark.parametrize("field", list(NORMALIZED_FIELDS))
+def test_individual_normalization(field):
+    plan = plan_with_normalization({field: NORMALIZED_FIELDS[field]})
+    assert validate_plan(plan, CANDIDATE) == "REPLACE_APPLICATION"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("dns", ["8.8.8.8"]),
+    ("dns", {}),
+    ("log_opts", []),
+    ("sysctls", {"net.ipv4.ip_forward": "1"}),
+    ("tmpfs", {"/app": "rw"}),
+    ("group_add", ["0"]),
+    ("privileged", True),
+    ("user", "root"),
+    ("security_opts", []),
+    ("ports", [{"ip": "0.0.0.0"}]),
+    ("volumes", []),
+    ("network_data", [{"mac_address": "00:00:00:00:00:01"}]),
+    ("id", "d" * 64),
+    ("image", "sha256:" + "d" * 64),
+    ("memory", 512.0),
+])
+def test_normalization_mixed_with_unsafe_drift(field, value):
+    plan = plan_with_normalization()
+    change = plan["resource_drift"][0]["change"]
+    change["before"].setdefault(field, None)
+    change["after"][field] = value
+    plan["resource_changes"][0]["change"]["before"] = deepcopy(change["after"])
+    with pytest.raises(ValueError):
+        validate_plan(plan, CANDIDATE)
+
+
+@pytest.mark.parametrize("key,value", [
+    ("address", NETWORK), ("address", VOLUME), ("mode", "data"),
+    ("type", "docker_network"), ("name", "other"),
+    ("index", 0), ("module_address", "module.other"),
+    ("previous_address", APP), ("deposed", "old"),
+    ("change", None),
+])
+def test_normalization_wrong_resource_metadata(key, value):
+    plan = plan_with_normalization()
+    plan["resource_drift"][0][key] = value
+    with pytest.raises(ValueError):
+        validate_plan(plan, CANDIDATE)
+
+
+@pytest.mark.parametrize("key,value", [
+    ("actions", ["delete"]), ("actions", ["no-op"]),
+    ("importing", {"id": "unexpected"}),
+    ("after_identity", {"id": "other"}),
+    ("after_unknown", {"dns": True}),
+    ("replace_paths", [["dns"]]),
+    ("before", None), ("after", None),
+])
+def test_normalization_wrong_change_metadata(key, value):
+    plan = plan_with_normalization()
+    plan["resource_drift"][0]["change"][key] = value
+    with pytest.raises(ValueError):
+        validate_plan(plan, CANDIDATE)
+
+
+@pytest.mark.parametrize("kind", ["extra", "missing", "reverse", "no-change"])
+def test_normalization_invalid_attribute_shape(kind):
+    plan = plan_with_normalization()
+    change = plan["resource_drift"][0]["change"]
+    if kind == "extra":
+        change["after"]["unexpected"] = []
+    elif kind == "missing":
+        del change["after"]["dns"]
+    elif kind == "reverse":
+        change["before"], change["after"] = change["after"], change["before"]
+    else:
+        change["before"] = deepcopy(change["after"])
+    with pytest.raises(ValueError):
+        validate_plan(plan, CANDIDATE)
+
+
+@pytest.mark.parametrize("value", [None, {}, "unexpected", [None]])
+def test_malformed_normalization_drift(value):
+    plan = valid_plan()
+    plan["resource_drift"] = value
+    with pytest.raises(ValueError):
+        validate_plan(plan, CANDIDATE)
+
+
+def test_normalization_with_second_resource():
+    plan = plan_with_normalization()
+    plan["resource_drift"].append(resource(NETWORK, ["update"]))
+    with pytest.raises(ValueError):
+        validate_plan(plan, CANDIDATE)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("id", "invalid"), ("image", "invalid"), ("user", "root")
+])
+def test_normalization_unsafe_unchanged_baseline(field, value):
+    plan = plan_with_normalization()
+    change = plan["resource_drift"][0]["change"]
+    change["before"][field] = value
+    change["after"][field] = value
+    plan["resource_changes"][0]["change"]["before"] = deepcopy(change["after"])
+    with pytest.raises(ValueError):
+        validate_plan(plan, CANDIDATE)
+
+
+def test_normalization_must_match_planned_before():
+    plan = plan_with_normalization()
+    plan["resource_changes"][0]["change"]["before"]["dns"] = None
+    with pytest.raises(ValueError):
+        validate_plan(plan, CANDIDATE)
+
+
+def test_normalization_inconsistent_noop():
+    plan = plan_with_normalization(replacement=False)
+    plan["resource_changes"][0]["change"]["after"]["dns"] = None
+    with pytest.raises(ValueError):
+        validate_plan(plan, CANDIDATE)
+
+
+def test_cli_reports_verified_normalization():
+    result = run_gate(
+        CANDIDATE, payload=json.dumps(plan_with_normalization())
+    )
+    assert result.returncode == 0
+    assert "Known Docker empty-value normalization: VERIFIED" in result.stdout
+    assert "Decision: REPLACE_APPLICATION" in result.stdout
