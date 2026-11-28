@@ -8,6 +8,20 @@ pipeline {
         disableRestartFromStage()
     }
 
+    parameters {
+        choice(
+            name: 'DEPLOYMENT_MODE',
+            choices: ['DEPLOY', 'ROLLBACK'],
+            description: 'Build a new release or deploy a verified previous image'
+        )
+
+        choice(
+            name: 'ROLLBACK_IMAGE_VERSION',
+            choices: ['30', '46'],
+            description: 'Previous image version. Used only in ROLLBACK mode.'
+        )
+    }
+
     environment {
         PYTHONUNBUFFERED = '1'
         VENV_DIR = '.jenkins-venv'
@@ -19,6 +33,27 @@ pipeline {
         // STAGE 1: GITHUB CHECKOUT
         stage('Checkout Source Code') {
             steps {
+                sh '''
+                    set -eu
+
+                    rm -f -- \
+                        coverage.xml \
+                        trivy-report.json \
+                        trivy-image-report.json \
+                        sbom.cdx.json \
+                        rollback-baseline-report.json \
+                        release-image-sbom.cdx.json \
+                        release-metadata.txt \
+                        release-evidence.sha256 \
+                        zap-reports/zap-report.json \
+                        zap-reports/zap-report.html \
+                        zap-reports/zap-report.md \
+                        zap-reports/zap_out.json \
+                        zap-reports/zap.yaml
+
+                    echo "Previous build reports cleared"
+                '''
+
                 checkout scm
 
                 sh '''
@@ -287,19 +322,81 @@ pipeline {
             }
         }
 
-        // STAGE 12: DOCKER IMAGE BUILD
-        stage('Docker Image Build') {
+        // STAGE 12: DOCKER IMAGE BUILD OR ROLLBACK SELECTION
+        stage('Docker Image Build or Selection') {
             steps {
-                sh '''
-                    set -e
+                script {
+                    def mode = params.DEPLOYMENT_MODE ?: 'DEPLOY'
+                    def expectedId = null
 
-                    docker build \
-                        -t "${IMAGE_NAME}:${BUILD_NUMBER}" \
-                        .
+                    if (!(mode in ['DEPLOY', 'ROLLBACK'])) {
+                        error('Invalid deployment mode')
+                    }
 
-                    echo "Docker image built successfully"
-                    docker image ls "${IMAGE_NAME}"
-                '''
+                    env.RELEASE_MODE = mode
+
+                    if (mode == 'DEPLOY') {
+                        env.DEPLOY_IMAGE = "${env.IMAGE_NAME}:${env.BUILD_NUMBER}"
+
+                        sh '''
+                            set -eu
+
+                            docker build -t "$DEPLOY_IMAGE" .
+
+                            echo "Docker image built successfully"
+                        '''
+                    } else {
+                        def approvedImages = [
+                            '30': 'sha256:b60b7ac2b15c886b6d6fb7f3b675e03d1d1fee9f2c9c41317c09ade5b066423b',
+                            '46': 'sha256:59e88ec524c25bdeb67e1de8670735a6bc4a1b11b55913647d5ba0414816ed52'
+                        ]
+
+                        def version = params.ROLLBACK_IMAGE_VERSION
+
+                        if (!approvedImages.containsKey(version)) {
+                            error('Unauthorized rollback image version')
+                        }
+
+                        expectedId = approvedImages[version]
+
+                        env.DEPLOY_IMAGE = "${env.IMAGE_NAME}:${version}"
+
+                        echo "ROLLBACK MODE: Existing image selected"
+                        echo "Docker image build skipped"
+                    }
+
+                    env.DEPLOY_IMAGE_ID = sh(
+                        script: '''
+                            docker image inspect "$DEPLOY_IMAGE" --format '{{.Id}}'
+                        ''',
+                        returnStdout: true
+                    ).trim()
+
+                    if (!(env.DEPLOY_IMAGE_ID ==~ /sha256:[0-9a-f]{64}/)) {
+                        error('Invalid deployment image identity')
+                    }
+
+                    if (mode == 'ROLLBACK') {
+                        if (env.DEPLOY_IMAGE_ID != expectedId) {
+                            error('Rollback image identity mismatch')
+                        }
+
+                        def runningId = sh(
+                            script: "docker container inspect devsecops-terraform-test --format '{{.Image}}'",
+                            returnStdout: true
+                        ).trim()
+
+                        if (runningId == env.DEPLOY_IMAGE_ID) {
+                            error('Selected rollback image is already deployed')
+                        }
+
+                        echo "Rollback image identity: VERIFIED"
+                    }
+
+                    echo "Deployment mode: ${env.RELEASE_MODE}"
+                    echo "Selected image: ${env.DEPLOY_IMAGE}"
+                    echo "Selected image ID: ${env.DEPLOY_IMAGE_ID}"
+                }
             }
         }
 
@@ -309,13 +406,19 @@ pipeline {
                 sh '''
                     set -e
 
-                    trivy image \
+                    bash scripts/verify_selected_image.sh
+
+                    rm -f -- trivy-image-report.json
+
+                    trivy image --image-src docker \
                         --scanners vuln \
                         --severity HIGH,CRITICAL \
                         --format json \
                         --output trivy-image-report.json \
                         --exit-code 0 \
-                        "${IMAGE_NAME}:${BUILD_NUMBER}"
+                        "${DEPLOY_IMAGE}"
+
+                    bash scripts/verify_selected_image.sh
 
                     echo "Docker image vulnerability report generated"
                 '''
@@ -328,14 +431,35 @@ pipeline {
                 sh '''
                     set -e
 
-                    trivy image \
+                    bash scripts/verify_selected_image.sh
+
+                    trivy image --image-src docker \
                         --scanners vuln \
                         --severity CRITICAL \
                         --exit-code 1 \
-                        "${IMAGE_NAME}:${BUILD_NUMBER}"
+                        "${DEPLOY_IMAGE}"
+
+                    bash scripts/verify_selected_image.sh
+
+                    bash scripts/verify_release_security.sh
 
                     echo "Docker image security gate passed"
                 '''
+
+                script {
+                    env.RELEASE_EVIDENCE_SHA256 = sh(
+                        script: 'bash scripts/release_evidence.sh seal',
+                        returnStdout: true
+                    ).trim()
+
+                    if (!(env.RELEASE_EVIDENCE_SHA256 ==~ /[0-9a-f]{64}/)) {
+                        error('Invalid release evidence fingerprint')
+                    }
+
+                    echo "Release evidence SHA-256: ${env.RELEASE_EVIDENCE_SHA256}"
+
+                    sh 'bash scripts/release_evidence.sh verify'
+                }
             }
         }
 
@@ -413,7 +537,7 @@ print(tag)
 ' "$STATE" "$IMAGE_NAME")
 
                             echo "Current Terraform image: $BASELINE_IMAGE"
-                            echo "Candidate Docker image: ${IMAGE_NAME}:${BUILD_NUMBER}"
+                            echo "Candidate Docker image: ${DEPLOY_IMAGE}"
 
                             BASELINE_ID=$(docker image inspect "$BASELINE_IMAGE" --format '{{.Id}}')
 
@@ -441,9 +565,11 @@ print(tag)
                             fi
 
                             # Generate and validate the exact candidate plan.
-                            CANDIDATE_IMAGE="${IMAGE_NAME}:${BUILD_NUMBER}"
+                            CANDIDATE_IMAGE="${DEPLOY_IMAGE}"
+                            bash ../scripts/verify_selected_image.sh
 
                             CANDIDATE_ID=$(docker image inspect "$CANDIDATE_IMAGE" --format '{{.Id}}')
+                            test "$CANDIDATE_ID" = "$DEPLOY_IMAGE_ID"
 
                             CANDIDATE_PLAN="$TF_DATA_DIR/candidate.tfplan"
                             CANDIDATE_JSON="$TF_DATA_DIR/candidate.json"
@@ -644,6 +770,9 @@ for section in ("resource_drift", "resource_changes"):
         stage('Deploy Flask to Staging') {
             steps {
                 sh '''
+                    set -eu
+                    bash scripts/verify_selected_image.sh
+
                     set -e
 
                     echo "Deploying Flask application to staging..."
@@ -660,7 +789,7 @@ for section in ("resource_drift", "resource_changes"):
                         --restart unless-stopped \
                         -p 127.0.0.1:5050:5000 \
                         -e SECRET_KEY \
-                        "${IMAGE_NAME}:${BUILD_NUMBER}"
+                        "${DEPLOY_IMAGE_ID}"
                     unset SECRET_KEY
 
                     echo "Waiting for staging health check..."
@@ -746,7 +875,9 @@ for section in ("resource_drift", "resource_changes"):
                         error('Invalid saved-plan fingerprint')
                     }
 
-                    echo "Candidate image: ${IMAGE_NAME}:${BUILD_NUMBER}"
+                    echo "Deployment mode: ${env.RELEASE_MODE}"
+                    echo "Candidate image: ${env.DEPLOY_IMAGE}"
+                    echo "Candidate image ID: ${env.DEPLOY_IMAGE_ID}"
                     echo "Verified plan SHA-256: ${planHash}"
                     def contextHash = sh(
                         script: 'bash scripts/verify_deployment_approval.sh --context',
@@ -765,7 +896,7 @@ for section in ("resource_drift", "resource_changes"):
                     def approver = timeout(time: 10, unit: 'MINUTES') {
                         input(
                             id: 'DeploymentApproval',
-                            message: "Approve ACTUAL Terraform test deployment for ${IMAGE_NAME}:${BUILD_NUMBER}? Plan SHA-256: ${planHash}",
+                            message: "Approve ACTUAL ${env.RELEASE_MODE} for ${env.DEPLOY_IMAGE}? Plan SHA-256: ${planHash}",
                             ok: 'Approve Actual Deployment',
                             submitter: 'Aadith',
                             submitterParameter: 'APPROVED_BY'
@@ -894,7 +1025,7 @@ for section in ("resource_drift", "resource_changes"):
 
         always {
             archiveArtifacts(
-                artifacts: 'coverage.xml,trivy-report.json,trivy-image-report.json,sbom.cdx.json,zap-reports/*',
+                artifacts: 'coverage.xml,trivy-report.json,trivy-image-report.json,sbom.cdx.json,zap-reports/*,rollback-baseline-report.json,release-image-sbom.cdx.json,release-metadata.txt,release-evidence.sha256',
                 allowEmptyArchive: true
             )
         }
@@ -911,10 +1042,12 @@ for section in ("resource_drift", "resource_changes"):
                 Terraform Policy Gate : PASSED
                 Python Environment    : SUCCESS
                 Application/Policy Tests: SUCCESS
-                SonarQube Cloud SAST   : COMPLETED
-                Trivy SCA             : PASSED
-                Syft SBOM             : GENERATED
-                Docker Image Build    : SUCCESS
+                Current Source SAST   : COMPLETED
+                Current Source SCA    : PASSED
+                Source SBOM           : GENERATED
+                Release Image SBOM    : GENERATED
+                Release Evidence      : VERIFIED
+                Image Build/Selection : SUCCESS
                 Trivy Image Scan      : PASSED
                 Trivy Image Gate      : PASSED
                 Terraform Plan        : COMPLETED (NO APPLY)

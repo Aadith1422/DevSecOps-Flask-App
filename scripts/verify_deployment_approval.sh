@@ -29,10 +29,17 @@ done
 # Verify the retained plan and Terraform state.
 sha256sum --check --status SHA256SUMS
 
+bash "$WORKSPACE/scripts/verify_selected_image.sh" >&2
+
+bash "$WORKSPACE/scripts/release_evidence.sh" verify >&2
+
+
 EXPECTED_IMAGE=$(cat candidate-image-id)
 
+test "$EXPECTED_IMAGE" = "$DEPLOY_IMAGE_ID"
+
 CURRENT_IMAGE=$(docker image inspect \
-    "${IMAGE_NAME}:${BUILD_NUMBER}" \
+    "$DEPLOY_IMAGE" \
     --format '{{.Id}}')
 
 STAGING_IMAGE=$(docker container inspect \
@@ -65,6 +72,8 @@ case "${1:-}" in
         test -s "$WORKSPACE/zap-reports/zap-report.json"
 
         {
+            printf '%s\n' "$RELEASE_MODE" "$DEPLOY_IMAGE" "$DEPLOY_IMAGE_ID"
+            printf '%s\n' "$RELEASE_EVIDENCE_SHA256"
             sha256sum candidate.tfplan SHA256SUMS
             sha256sum candidate-image-id baseline-container-id
             sha256sum "$WORKSPACE/zap-reports/zap-report.json"
