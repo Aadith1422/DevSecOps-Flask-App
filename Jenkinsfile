@@ -86,6 +86,12 @@ pipeline {
             }
 
             post {
+                failure {
+                    script {
+                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py security_gate_failed gitleaks')
+                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                    }
+                }
                 always {
                     archiveArtifacts(
                         artifacts: 'security-reports/gitleaks-report.json',
@@ -110,6 +116,12 @@ pipeline {
                 '''
             }
             post {
+                failure {
+                    script {
+                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py security_gate_failed checkov_docker')
+                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                    }
+                }
                 always {
                     archiveArtifacts(
                         artifacts: 'security-reports/checkov-report.json',
@@ -150,6 +162,12 @@ pipeline {
                 '''
             }
             post {
+                failure {
+                    script {
+                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py security_gate_failed checkov_terraform')
+                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                    }
+                }
                 always {
                     archiveArtifacts(
                         artifacts: 'security-reports/checkov-terraform-report.json',
@@ -254,6 +272,14 @@ pipeline {
                     }
                 }
             }
+            post {
+                failure {
+                    script {
+                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py security_gate_failed sonarcloud')
+                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                    }
+                }
+            }
         }
 
         // STAGE 9: TRIVY SCA REPORT
@@ -277,6 +303,20 @@ pipeline {
                     echo "Trivy vulnerability report generated"
                 '''
             }
+            post {
+                success {
+                    script {
+                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py vulnerability_summary trivy_sca_report')
+                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                    }
+                }
+                failure {
+                    script {
+                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py scanner_failed trivy_sca_report')
+                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                    }
+                }
+            }
         }
 
         // STAGE 10: TRIVY SCA SECURITY GATE
@@ -297,6 +337,14 @@ pipeline {
 
                     echo "Trivy SCA security gate passed"
                 '''
+            }
+            post {
+                failure {
+                    script {
+                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py security_gate_failed trivy_sca_gate')
+                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                    }
+                }
             }
         }
 
@@ -398,6 +446,14 @@ pipeline {
                     echo "Selected image ID: ${env.DEPLOY_IMAGE_ID}"
                 }
             }
+            post {
+                failure {
+                    script {
+                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py security_gate_failed release_selection')
+                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                    }
+                }
+            }
         }
 
         // STAGE 13: TRIVY DOCKER IMAGE REPORT
@@ -422,6 +478,20 @@ pipeline {
 
                     echo "Docker image vulnerability report generated"
                 '''
+            }
+            post {
+                success {
+                    script {
+                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py vulnerability_summary trivy_image_report')
+                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                    }
+                }
+                failure {
+                    script {
+                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py scanner_failed trivy_image_report')
+                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                    }
+                }
             }
         }
 
@@ -459,6 +529,14 @@ pipeline {
                     echo "Release evidence SHA-256: ${env.RELEASE_EVIDENCE_SHA256}"
 
                     sh 'bash scripts/release_evidence.sh verify'
+                }
+            }
+            post {
+                failure {
+                    script {
+                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py security_gate_failed trivy_image_gate')
+                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                    }
                 }
             }
         }
@@ -780,6 +858,14 @@ for section in ("resource_drift", "resource_changes"):
                     }
                 }
             }
+            post {
+                failure {
+                    script {
+                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py security_gate_failed terraform_plan')
+                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                    }
+                }
+            }
         }
 
         // STAGE 16: DEPLOY FLASK TO STAGING
@@ -834,6 +920,14 @@ for section in ("resource_drift", "resource_changes"):
                     docker ps --filter name=devsecops-flask-staging
                 '''
             }
+            post {
+                failure {
+                    script {
+                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py staging_deployment_failed staging')
+                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                    }
+                }
+            }
         }
 
         // STAGE 17: POST-DEPLOYMENT DAST
@@ -858,6 +952,14 @@ for section in ("resource_drift", "resource_changes"):
                     echo "Post-deployment DAST scan completed"
                 '''
             }
+            post {
+                failure {
+                    script {
+                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py scanner_failed zap_scan')
+                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                    }
+                }
+            }
         }
 
         // STAGE 18: DAST SECURITY GATE
@@ -874,6 +976,14 @@ for section in ("resource_drift", "resource_changes"):
 
                     echo "DAST security policy satisfied"
                 '''
+            }
+            post {
+                failure {
+                    script {
+                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py security_gate_failed dast_gate')
+                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                    }
+                }
             }
         }
 
@@ -950,6 +1060,20 @@ for section in ("resource_drift", "resource_changes"):
                     echo "Approval complete - Deployment pending final verification"
                 }
             }
+            post {
+                failure {
+                    script {
+                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py security_gate_failed approval_verification')
+                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                    }
+                }
+                aborted {
+                    script {
+                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py approval_interrupted deployment_approval')
+                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                    }
+                }
+            }
         }
 
 
@@ -968,6 +1092,14 @@ for section in ("resource_drift", "resource_changes"):
                     echo "Pre-deployment backup completed"
                     echo "Backup completed - Terraform deployment pending"
                 '''
+            }
+            post {
+                failure {
+                    script {
+                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py deployment_precheck_failed backup')
+                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                    }
+                }
             }
         }
 
@@ -994,6 +1126,14 @@ for section in ("resource_drift", "resource_changes"):
                     }
                 }
             }
+            post {
+                failure {
+                    script {
+                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py security_gate_failed pre_apply')
+                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                    }
+                }
+            }
         }
 
 
@@ -1015,6 +1155,26 @@ for section in ("resource_drift", "resource_changes"):
 
                         bash scripts/pre_apply_verification.sh --apply
                     '''
+                }
+            }
+            post {
+                success {
+                    script {
+                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py deployment_verified secure_apply')
+                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                    }
+                }
+                failure {
+                    script {
+                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py deployment_stage_failed secure_apply')
+                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                    }
+                }
+                aborted {
+                    script {
+                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py deployment_interrupted secure_apply')
+                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                    }
                 }
             }
         }
