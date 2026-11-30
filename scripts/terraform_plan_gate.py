@@ -180,8 +180,78 @@ def validate_protected_resource(address, change):
         )
 
 
+def valid_dynamic_mac(value):
+    if not isinstance(value, str):
+        return False
+
+    if not re.fullmatch(
+        r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}",
+        value
+    ):
+        return False
+
+    first_octet = int(value[:2], 16)
+
+    # Locally administered and unicast.
+    return (first_octet & 3) == 2
+
+
+def validate_dynamic_mac_drift(before, after):
+    expected_network = "devsecops-terraform-network"
+
+    network = single_block(after, "networks_advanced")
+
+    require(
+        network.get("name") == expected_network
+        and network.get("mac_address") == "",
+        "Dynamic MAC drift rejected: static or unexpected network configuration"
+    )
+
+    old = single_block(before, "network_data")
+    new = single_block(after, "network_data")
+
+    expected_fields = {
+        "gateway",
+        "global_ipv6_address",
+        "global_ipv6_prefix_length",
+        "ip_address",
+        "ip_prefix_length",
+        "ipv6_gateway",
+        "mac_address",
+        "network_name"
+    }
+
+    require(
+        old.keys() == new.keys() == expected_fields,
+        "Dynamic MAC drift rejected: unexpected network metadata"
+    )
+
+    require(
+        old["network_name"] == new["network_name"]
+        == expected_network,
+        "Dynamic MAC drift rejected: network identity changed"
+    )
+
+    require(
+        valid_dynamic_mac(old["mac_address"])
+        and valid_dynamic_mac(new["mac_address"])
+        and old["mac_address"].lower()
+        != new["mac_address"].lower(),
+        "Dynamic MAC drift rejected: invalid MAC transition"
+    )
+
+    require(
+        all(
+            json.dumps(old[key], sort_keys=True)
+            == json.dumps(new[key], sort_keys=True)
+            for key in expected_fields - {"mac_address"}
+        ),
+        "Dynamic MAC drift rejected: additional network attributes changed"
+    )
+
+
 def validate_normalization_drift(drift):
-    """Accept only Docker provider null-to-empty representation changes."""
+    """Accept approved empty normalizations and dynamic MAC-only drift."""
     require(isinstance(drift, list), "Invalid infrastructure drift metadata")
     if not drift:
         return None
@@ -229,12 +299,23 @@ def validate_normalization_drift(drift):
         != json.dumps(after[key], sort_keys=True)
     }
     require(
-        bool(changed) and changed.issubset(allowed)
-        and all(before[key] is None
-                and type(after[key]) is type(allowed[key])
-                and after[key] == allowed[key] for key in changed),
+        bool(changed)
+        and changed.issubset(set(allowed) | {"network_data"}),
         "Infrastructure drift detected: not an approved empty normalization"
     )
+
+    normalized = changed - {"network_data"}
+
+    require(
+        all(before[key] is None
+            and type(after[key]) is type(allowed[key])
+            and after[key] == allowed[key]
+            for key in normalized),
+        "Infrastructure drift detected: not an approved empty normalization"
+    )
+
+    if "network_data" in changed:
+        validate_dynamic_mac_drift(before, after)
     require(
         isinstance(after.get("id"), str)
         and bool(re.fullmatch(r"[0-9a-f]{64}", after["id"]))
@@ -439,7 +520,19 @@ def main(argv):
     print("Docker network: PROTECTED")
     print("Persistent volume: PROTECTED")
     if plan.get("resource_drift"):
-        print("Known Docker empty-value normalization: VERIFIED")
+        drift = plan["resource_drift"][0]["change"]
+        before = drift["before"]
+        after = drift["after"]
+
+        if any(
+            json.dumps(before[key], sort_keys=True)
+            != json.dumps(after[key], sort_keys=True)
+            for key in before if key != "network_data"
+        ):
+            print("Known Docker empty-value normalization: VERIFIED")
+
+        if before.get("network_data") != after.get("network_data"):
+            print("Dynamic Docker MAC address drift: VERIFIED")
     print("Unauthorized infrastructure drift: NONE DETECTED")
     print("Decision:", decision)
     print("Terraform plan security gate PASSED")

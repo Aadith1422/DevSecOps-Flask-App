@@ -653,3 +653,172 @@ def test_cli_reports_verified_normalization():
     assert result.returncode == 0
     assert "Known Docker empty-value normalization: VERIFIED" in result.stdout
     assert "Decision: REPLACE_APPLICATION" in result.stdout
+
+
+def plan_with_mac_drift(replacement=True, mixed=True):
+    from copy import deepcopy
+
+    plan = plan_with_normalization(replacement=replacement)
+    drift = plan["resource_drift"][0]["change"]
+
+    before = drift["before"]
+    after = drift["after"]
+
+    if not mixed:
+        for key in NORMALIZED_FIELDS:
+            if key in after:
+                before[key] = deepcopy(after[key])
+
+    for values in (before, after):
+        values["networks_advanced"][0]["mac_address"] = ""
+
+        values["network_data"] = [{
+            "gateway": "172.19.0.1",
+            "global_ipv6_address": "",
+            "global_ipv6_prefix_length": 0,
+            "ip_address": "172.19.0.2",
+            "ip_prefix_length": 16,
+            "ipv6_gateway": "",
+            "mac_address": "3a:6c:b4:91:57:83",
+            "network_name": "devsecops-terraform-network"
+        }]
+
+    after["network_data"][0]["mac_address"] = (
+        "7e:f8:9f:66:a3:a3"
+    )
+
+    sync_mac_drift_plan(plan)
+
+    return plan
+
+
+def sync_mac_drift_plan(plan):
+    from copy import deepcopy
+
+    refreshed = plan["resource_drift"][0]["change"]["after"]
+
+    app_change = next(
+        r["change"]
+        for r in plan["resource_changes"]
+        if r["address"] == APP
+    )
+
+    app_change["before"] = deepcopy(refreshed)
+
+    if app_change["actions"] == ["no-op"]:
+        app_change["after"] = deepcopy(refreshed)
+
+    return app_change["after"]["image"]
+
+
+@pytest.mark.parametrize("replacement", [True, False])
+@pytest.mark.parametrize("mixed", [True, False])
+def test_valid_dynamic_mac_drift(replacement, mixed):
+    plan = plan_with_mac_drift(replacement, mixed)
+
+    image = sync_mac_drift_plan(plan)
+
+    expected = (
+        "REPLACE_APPLICATION"
+        if replacement else "NO_CHANGES"
+    )
+
+    assert validate_plan(plan, image) == expected
+
+
+@pytest.mark.parametrize("field,value", [
+    ("ip_address", "172.19.0.99"),
+    ("gateway", "172.19.0.254"),
+    ("ip_prefix_length", 24),
+    ("network_name", "unexpected-network"),
+    ("global_ipv6_address", "2001:db8::10"),
+    ("global_ipv6_prefix_length", 64),
+    ("ipv6_gateway", "2001:db8::1"),
+    ("mac_address", "invalid"),
+    ("mac_address", "ff:ff:ff:ff:ff:ff"),
+    ("mac_address", "00:00:00:00:00:00"),
+    ("mac_address", "01:00:5e:00:00:01"),
+    ("mac_address", None),
+])
+def test_reject_unsafe_mac_network_drift(field, value):
+    plan = plan_with_mac_drift()
+
+    change = plan["resource_drift"][0]["change"]
+
+    change["after"]["network_data"][0][field] = value
+
+    image = sync_mac_drift_plan(plan)
+
+    with pytest.raises(ValueError):
+        validate_plan(plan, image)
+
+
+def test_reject_static_mac_drift():
+    plan = plan_with_mac_drift()
+    drift = plan["resource_drift"][0]["change"]
+
+    for values in (drift["before"], drift["after"]):
+        values["networks_advanced"][0]["mac_address"] = (
+            "3a:6c:b4:91:57:83"
+        )
+
+    image = sync_mac_drift_plan(plan)
+
+    with pytest.raises(ValueError):
+        validate_plan(plan, image)
+
+
+def test_reject_additional_network_attachment():
+    from copy import deepcopy
+
+    plan = plan_with_mac_drift()
+
+    after = plan["resource_drift"][0]["change"]["after"]
+
+    after["network_data"].append(
+        deepcopy(after["network_data"][0])
+    )
+
+    image = sync_mac_drift_plan(plan)
+
+    with pytest.raises(ValueError):
+        validate_plan(plan, image)
+
+
+def test_reject_mac_drift_with_privilege_change():
+    plan = plan_with_mac_drift()
+
+    plan["resource_drift"][0]["change"]["after"][
+        "privileged"
+    ] = True
+
+    image = sync_mac_drift_plan(plan)
+
+    with pytest.raises(ValueError):
+        validate_plan(plan, image)
+
+
+def test_reject_mac_drift_with_image_change():
+    plan = plan_with_mac_drift()
+
+    plan["resource_drift"][0]["change"]["after"][
+        "image"
+    ] = "sha256:" + "f" * 64
+
+    image = sync_mac_drift_plan(plan)
+
+    with pytest.raises(ValueError):
+        validate_plan(plan, image)
+
+
+def test_reject_mac_drift_with_unknown_metadata():
+    plan = plan_with_mac_drift()
+
+    plan["resource_drift"][0]["change"]["after_unknown"] = {
+        "network_data": True
+    }
+
+    image = sync_mac_drift_plan(plan)
+
+    with pytest.raises(ValueError):
+        validate_plan(plan, image)
