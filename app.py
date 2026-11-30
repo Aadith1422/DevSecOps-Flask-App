@@ -1,5 +1,8 @@
 
 import os
+import json
+import ipaddress
+from datetime import datetime, timezone
 from pathlib import Path
 from functools import wraps
 
@@ -12,7 +15,8 @@ from flask_login import (
     LoginManager, login_user, logout_user,
     login_required, current_user
 )
-from flask_wtf.csrf import CSRFProtect
+from flask_wtf.csrf import CSRFProtect, CSRFError
+from flask_login import user_unauthorized
 from sqlalchemy.exc import IntegrityError
 
 from models import db, User, Student
@@ -39,6 +43,39 @@ login_manager.init_app(app)
 login_manager.login_view = "login"
 
 
+def security_event(event, status, actor_id=None):
+    try:
+        client_ip = str(ipaddress.ip_address(request.remote_addr))
+    except (ValueError, TypeError):
+        client_ip = "unknown"
+
+    record = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "soc_source": "devsecops_flask",
+        "soc_event": event,
+        "status": status,
+        "project": "DevSecOps-Flask-App",
+        "client_ip": client_ip,
+        "endpoint": request.endpoint or "unknown"
+    }
+
+    if actor_id is not None:
+        record["actor_id"] = str(actor_id)
+
+    print(json.dumps(record), flush=True)
+
+
+@app.errorhandler(CSRFError)
+def handle_csrf_error(error):
+    security_event("csrf_failure", "denied")
+    return error.get_response()
+
+
+@user_unauthorized.connect_via(app)
+def log_unauthorized_access(sender, **extra):
+    security_event("authentication_required", "denied")
+
+
 @login_manager.user_loader
 def load_user(user_id):
     try:
@@ -52,6 +89,7 @@ def admin_required(func):
     @login_required
     def wrapper(*args, **kwargs):
         if current_user.role != "admin":
+            security_event("admin_access_denied", "denied", current_user.id)
             abort(403)
         return func(*args, **kwargs)
     return wrapper
@@ -102,6 +140,7 @@ def register():
                 db.session.rollback()
                 flash("Unable to register this account.", "danger")
             else:
+                security_event("registration_success", "success", user.id)
                 flash("Registration successful! Please log in.", "success")
                 return redirect(url_for("login"))
 
@@ -120,10 +159,12 @@ def login():
         user = User.query.filter_by(email=email).first()
 
         if user and user.check_password(form.password.data):
-            login_user(user)
-            flash("Login successful!", "success")
-            return redirect(url_for("dashboard"))
+            if login_user(user):
+                security_event("login_success", "success", user.id)
+                flash("Login successful!", "success")
+                return redirect(url_for("dashboard"))
 
+        security_event("login_failed", "denied")
         flash("Invalid email or password.", "danger")
 
     return render_template("login.html", form=form)
@@ -132,7 +173,9 @@ def login():
 @app.route("/logout", methods=["POST"])
 @login_required
 def logout():
+    actor_id = current_user.id
     logout_user()
+    security_event("logout", "success", actor_id)
     flash("Logged out successfully.", "success")
     return redirect(url_for("login"))
 
@@ -174,6 +217,7 @@ def add_student():
         try:
             db.session.add(student)
             db.session.commit()
+            security_event("student_created", "success", current_user.id)
             flash("Student added successfully.", "success")
         except IntegrityError:
             db.session.rollback()
@@ -198,6 +242,7 @@ def edit_student(student_id):
 
         try:
             db.session.commit()
+            security_event("student_updated", "success", current_user.id)
             flash("Student updated successfully.", "success")
         except IntegrityError:
             db.session.rollback()
@@ -220,6 +265,7 @@ def delete_student(student_id):
     student = db.get_or_404(Student, student_id)
     db.session.delete(student)
     db.session.commit()
+    security_event("student_deleted", "success", current_user.id)
     flash("Student deleted successfully.", "success")
     return redirect(url_for("students"))
 
