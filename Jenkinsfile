@@ -1,3 +1,21 @@
+// Shared SOC telemetry helper.
+def emitSocEvent(String eventName, String stageKey) {
+    if (!(eventName ==~ /[a-z_]+/) ||
+        !(stageKey ==~ /[a-z_]+/)) {
+        echo 'WARNING: Invalid SOC event metadata'
+        return
+    }
+
+    def socRc = sh(
+        returnStatus: true,
+        script: "python3 scripts/jenkins_security_event.py ${eventName} ${stageKey}"
+    )
+
+    if (socRc != 0) {
+        echo 'WARNING: SOC telemetry could not be recorded'
+    }
+}
+
 pipeline {
     agent any
 
@@ -88,8 +106,7 @@ pipeline {
             post {
                 failure {
                     script {
-                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py security_gate_failed gitleaks')
-                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                        emitSocEvent('security_gate_failed', 'gitleaks')
                     }
                 }
                 always {
@@ -118,8 +135,7 @@ pipeline {
             post {
                 failure {
                     script {
-                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py security_gate_failed checkov_docker')
-                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                        emitSocEvent('security_gate_failed', 'checkov_docker')
                     }
                 }
                 always {
@@ -164,8 +180,7 @@ pipeline {
             post {
                 failure {
                     script {
-                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py security_gate_failed checkov_terraform')
-                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                        emitSocEvent('security_gate_failed', 'checkov_terraform')
                     }
                 }
                 always {
@@ -275,8 +290,7 @@ pipeline {
             post {
                 failure {
                     script {
-                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py security_gate_failed sonarcloud')
-                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                        emitSocEvent('security_gate_failed', 'sonarcloud')
                     }
                 }
             }
@@ -306,14 +320,12 @@ pipeline {
             post {
                 success {
                     script {
-                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py vulnerability_summary trivy_sca_report')
-                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                        emitSocEvent('vulnerability_summary', 'trivy_sca_report')
                     }
                 }
                 failure {
                     script {
-                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py scanner_failed trivy_sca_report')
-                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                        emitSocEvent('scanner_failed', 'trivy_sca_report')
                     }
                 }
             }
@@ -341,8 +353,7 @@ pipeline {
             post {
                 failure {
                     script {
-                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py security_gate_failed trivy_sca_gate')
-                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                        emitSocEvent('security_gate_failed', 'trivy_sca_gate')
                     }
                 }
             }
@@ -449,8 +460,7 @@ pipeline {
             post {
                 failure {
                     script {
-                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py security_gate_failed release_selection')
-                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                        emitSocEvent('security_gate_failed', 'release_selection')
                     }
                 }
             }
@@ -482,14 +492,12 @@ pipeline {
             post {
                 success {
                     script {
-                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py vulnerability_summary trivy_image_report')
-                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                        emitSocEvent('vulnerability_summary', 'trivy_image_report')
                     }
                 }
                 failure {
                     script {
-                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py scanner_failed trivy_image_report')
-                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                        emitSocEvent('scanner_failed', 'trivy_image_report')
                     }
                 }
             }
@@ -534,8 +542,7 @@ pipeline {
             post {
                 failure {
                     script {
-                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py security_gate_failed trivy_image_gate')
-                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                        emitSocEvent('security_gate_failed', 'trivy_image_gate')
                     }
                 }
             }
@@ -861,8 +868,7 @@ for section in ("resource_drift", "resource_changes"):
             post {
                 failure {
                     script {
-                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py security_gate_failed terraform_plan')
-                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                        emitSocEvent('security_gate_failed', 'terraform_plan')
                     }
                 }
             }
@@ -923,8 +929,7 @@ for section in ("resource_drift", "resource_changes"):
             post {
                 failure {
                     script {
-                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py staging_deployment_failed staging')
-                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                        emitSocEvent('staging_deployment_failed', 'staging')
                     }
                 }
             }
@@ -955,8 +960,7 @@ for section in ("resource_drift", "resource_changes"):
             post {
                 failure {
                     script {
-                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py scanner_failed zap_scan')
-                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                        emitSocEvent('scanner_failed', 'zap_scan')
                     }
                 }
             }
@@ -980,8 +984,7 @@ for section in ("resource_drift", "resource_changes"):
             post {
                 failure {
                     script {
-                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py security_gate_failed dast_gate')
-                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                        emitSocEvent('security_gate_failed', 'dast_gate')
                     }
                 }
             }
@@ -1063,14 +1066,12 @@ for section in ("resource_drift", "resource_changes"):
             post {
                 failure {
                     script {
-                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py security_gate_failed approval_verification')
-                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                        emitSocEvent('security_gate_failed', 'approval_verification')
                     }
                 }
                 aborted {
                     script {
-                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py approval_interrupted deployment_approval')
-                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                        emitSocEvent('approval_interrupted', 'deployment_approval')
                     }
                 }
             }
@@ -1096,8 +1097,7 @@ for section in ("resource_drift", "resource_changes"):
             post {
                 failure {
                     script {
-                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py deployment_precheck_failed backup')
-                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                        emitSocEvent('deployment_precheck_failed', 'backup')
                     }
                 }
             }
@@ -1129,8 +1129,7 @@ for section in ("resource_drift", "resource_changes"):
             post {
                 failure {
                     script {
-                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py security_gate_failed pre_apply')
-                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                        emitSocEvent('security_gate_failed', 'pre_apply')
                     }
                 }
             }
@@ -1160,20 +1159,17 @@ for section in ("resource_drift", "resource_changes"):
             post {
                 success {
                     script {
-                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py deployment_verified secure_apply')
-                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                        emitSocEvent('deployment_verified', 'secure_apply')
                     }
                 }
                 failure {
                     script {
-                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py deployment_stage_failed secure_apply')
-                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                        emitSocEvent('deployment_stage_failed', 'secure_apply')
                     }
                 }
                 aborted {
                     script {
-                        def socRc = sh(returnStatus: true, script: 'python3 scripts/jenkins_security_event.py deployment_interrupted secure_apply')
-                        if (socRc != 0) { echo 'WARNING: SOC telemetry could not be recorded' }
+                        emitSocEvent('deployment_interrupted', 'secure_apply')
                     }
                 }
             }
