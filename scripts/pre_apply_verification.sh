@@ -149,8 +149,10 @@ echo "Running fresh infrastructure drift check..."
 
 RC=0
 
+BASELINE_LOG_ROTATION=$(python3 scripts/docker_log_policy.py baseline-mode < "$STATE")
 TF_VAR_image_name="$BASELINE_IMAGE" \
 terraform -chdir=terraform plan \
+    -var="enable_container_log_rotation=$BASELINE_LOG_ROTATION" \
     -input=false \
     -no-color \
     -detailed-exitcode \
@@ -169,7 +171,7 @@ fi
 terraform -chdir=terraform show \
     -json "$TF_DATA_DIR/baseline.tfplan" \
     2> "$TF_DATA_DIR/show.log" |
-    python3 scripts/terraform_plan_gate.py "$BASELINE_ID" \
+    python3 scripts/terraform_plan_gate.py "$BASELINE_ID" "$BASELINE_LOG_ROTATION" \
     > "$TF_DATA_DIR/baseline-gate.log"
 
 grep -Fxq "Decision: NO_CHANGES" \
@@ -183,7 +185,7 @@ CANDIDATE_ID=$(cat "$APPROVAL_DIR/candidate-image-id")
 terraform -chdir=terraform show \
     -json "$APPROVAL_DIR/candidate.tfplan" \
     2> "$TF_DATA_DIR/candidate-show.log" |
-    python3 scripts/terraform_plan_gate.py "$CANDIDATE_ID" |
+    python3 scripts/terraform_plan_gate.py "$CANDIDATE_ID" candidate |
     tee "$TF_DATA_DIR/candidate-gate.log"
 
 # Final approval and state consistency verification.

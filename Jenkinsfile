@@ -639,7 +639,8 @@ print(tag)
                             BASELINE_LOG="$TF_DATA_DIR/baseline.log"
                             rc=0
 
-                            TF_VAR_image_name="$BASELINE_IMAGE" terraform plan -out="$TF_DATA_DIR/baseline.tfplan" \
+                            BASELINE_LOG_ROTATION=$(python3 ../scripts/docker_log_policy.py baseline-mode < "$STATE")
+                            TF_VAR_image_name="$BASELINE_IMAGE" terraform plan -var="enable_container_log_rotation=$BASELINE_LOG_ROTATION" -out="$TF_DATA_DIR/baseline.tfplan" \
                                 -input=false -no-color -detailed-exitcode -lock-timeout=30s \
                                 > "$BASELINE_LOG" 2>&1 || rc=$?
                             grep -E '^(Plan:|No changes[.]|  # )' "$BASELINE_LOG" || true
@@ -662,7 +663,7 @@ print(tag)
 
                             rc=0
 
-                            TF_VAR_image_name="$CANDIDATE_IMAGE" terraform plan -input=false -no-color -detailed-exitcode -lock-timeout=30s -out="$CANDIDATE_PLAN" > "$CANDIDATE_LOG" 2>&1 || rc=$?
+                            TF_VAR_image_name="$CANDIDATE_IMAGE" terraform plan -var=enable_container_log_rotation=true -input=false -no-color -detailed-exitcode -lock-timeout=30s -out="$CANDIDATE_PLAN" > "$CANDIDATE_LOG" 2>&1 || rc=$?
 
                             echo "Candidate Terraform plan exit code: $rc"
 
@@ -809,7 +810,8 @@ for section in ("resource_drift", "resource_changes"):
 
                             echo "Validating saved Terraform plan..."
 
-                            python3 ../scripts/terraform_plan_gate.py "$CANDIDATE_ID" < "$CANDIDATE_JSON"
+                            python3 ../scripts/terraform_plan_gate.py "$BASELINE_ID" "$BASELINE_LOG_ROTATION" < "$TF_DATA_DIR/baseline.json"
+                            python3 ../scripts/terraform_plan_gate.py "$CANDIDATE_ID" candidate < "$CANDIDATE_JSON"
 
                             echo "Saved Terraform plan validated successfully"
 
@@ -894,6 +896,9 @@ for section in ("resource_drift", "resource_changes"):
                     export SECRET_KEY
                     docker run -d \
                         --name devsecops-flask-staging \
+                        --log-driver json-file \
+                        --log-opt max-size=10m \
+                        --log-opt max-file=3 \
                         --restart unless-stopped \
                         -p 127.0.0.1:5050:5000 \
                         -e SECRET_KEY \

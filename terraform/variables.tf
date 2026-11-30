@@ -32,3 +32,10 @@ variable "secret_key" {
     error_message = "Secret key must contain at least 32 characters."
   }
 }
+
+variable "enable_container_log_rotation" {
+  description = "Enable required container log limits; false is only for read-only legacy baseline plans"
+  type        = bool
+  default     = true
+  nullable    = false
+}

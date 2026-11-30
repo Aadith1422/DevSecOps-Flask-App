@@ -33,6 +33,12 @@ resource "docker_container" "flask_app" {
   name  = var.container_name
   image = data.docker_image.flask_image.id
 
+  log_driver = "json-file"
+  log_opts = var.enable_container_log_rotation ? {
+    "max-size" = "10m"
+    "max-file" = "3"
+  } : null
+
   restart    = "unless-stopped"
   privileged = false
   user       = "appuser"

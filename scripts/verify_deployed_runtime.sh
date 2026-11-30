@@ -43,6 +43,10 @@ container = json.loads(subprocess.check_output([
 host = container["HostConfig"]
 
 checks = {
+    "Docker native logging limits": host.get("LogConfig") == {
+        "Type": "json-file",
+        "Config": {"max-size": "10m", "max-file": "3"}
+    },
     "Candidate image": container["Image"] == sys.argv[1],
     "Non-root user": container["Config"]["User"] == "appuser",
     "Privileged mode disabled": host["Privileged"] is False,

@@ -495,8 +495,8 @@ def validate_plan(plan, expected_image):
 
 def main(argv):
 
-    if len(argv) != 1:
-        print("Usage: terraform_plan_gate.py IMAGE_ID < PLAN_JSON")
+    if len(argv) not in (1, 2) or (len(argv) == 2 and argv[1] not in ("candidate", "true", "false")):
+        print("Usage: terraform_plan_gate.py IMAGE_ID [candidate|true|false] < PLAN_JSON")
         return 1
 
     try:
@@ -508,6 +508,10 @@ def main(argv):
 
     try:
         decision = validate_plan(plan, argv[0])
+        if len(argv) == 2:
+            from docker_log_policy import validate_logging_plan
+            validate_logging_plan(plan, argv[1])
+            print("Docker native logging policy: VERIFIED")
 
     except ValueError as error:
         print(f"Terraform plan rejected: {error}")

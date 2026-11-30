@@ -56,6 +56,9 @@ STAGING_IMAGE=$(docker container inspect \
 test "$EXPECTED_IMAGE" = "$CURRENT_IMAGE"
 test "$EXPECTED_IMAGE" = "$STAGING_IMAGE"
 
+docker inspect --format '{{json .HostConfig.LogConfig}}' devsecops-flask-staging |
+    python3 "$WORKSPACE/scripts/docker_log_policy.py" runtime >&2
+
 BASELINE_CONTAINER=$(docker container inspect \
     devsecops-terraform-test \
     --format '{{.Id}}')
